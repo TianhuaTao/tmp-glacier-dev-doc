@@ -192,7 +192,7 @@ Current high-water calculation:
 - For each local stage, it increments outstanding count on `FORWARD` and
   decrements on `FULL_BACKWARD`.
 - The maximum outstanding count for any local stage becomes
-  `rowwise_lifetime_lease_slots`.
+  `rowwise_lifetime_lease_slots` for blocks that actually use lifetime leases.
 - If `OLMO_MOE_ROWWISE_LIFETIME_LEASE_SLOTS` or the older
   `OLMO_MOE_ROWWISE_DISPATCH_OUT_LEASE_SLOTS` is set, that env value overrides
   the schedule-derived count.
@@ -203,6 +203,10 @@ The high-water is intentionally per-stage, not a global sum across local stages,
 because each MoE block has its own lease pool. The slot pressure that matters is
 the maximum number of in-flight forwards for one block/stage before its matching
 backwards release their leases.
+
+If a block is recomputed, PP high-water should not multiply the rowwise dispatch
+payload storage for that block. Recomputed blocks force scratch mode, so the
+shared scratch slot count controls resident dispatch q/scales instead.
 
 Compile friendliness:
 
@@ -217,16 +221,22 @@ Checkpoint recompute policy:
 - With non-reentrant checkpointing, the original checkpointed forward should not
   hold rowwise lifetime leases either: its saved tensors are discarded and the
   backward path rematerializes the needed payloads.
-- The MoE checkpoint context now marks both original checkpointed forwards and
-  recompute forwards. Rowwise lifetime leases are acquired only when
-  `torch.is_grad_enabled() and not is_activation_checkpointing()`.
+- Rowwise lifetime leases are acquired only when all three conditions are true:
+  grad is enabled, the forward is not marked as activation checkpointing, and
+  the block is not setup-forced into scratch mode.
 - In checkpointed forwards, `dispatch_out` still needs symmetric storage because
   it is the PUT destination, but optional `combine_out` and `combine_gather`
   symmetric staging are disabled so they fall back to temporary tensors instead
   of resident pools.
-- The `torch.compile` checkpoint path still uses `noop_context_fn`, so original
-  checkpointed forwards are not currently identifiable there. For compile, keep
-  the conservative lifetime-lease behavior.
+- The `torch.compile` checkpoint path may use `noop_context_fn`, so original
+  checkpointed forwards are not always identifiable from Python checkpoint
+  context alone. The model now marks checkpointed blocks during setup with
+  `_ep_no_sync_force_scratch_lifetime_buffers`, and the rowwise path honors that
+  flag. Compile should therefore keep the recompute scratch policy instead of
+  falling back to conservative leases.
+- When all local PP model parts are recomputed, the train module passes one
+  `_NoSyncSymmSharedPool` through `apply_ep()` so those local stages use one
+  transient scratch set per rank when `ep_no_sync_shared_slots=1`.
 
 Prewarm/freeze policy:
 
@@ -248,14 +258,14 @@ Prewarm/freeze policy:
 
 Current lease matrix:
 
-- Lease BF16 rowwise `dispatch_out`.
-- Lease FP8 rowwise `dispatch_out_q/scales`.
+- Lease BF16 rowwise `dispatch_out` when the block is not recomputed.
+- Lease FP8 rowwise `dispatch_out_q/scales` when the block is not recomputed.
 - Lease BF16 rowwise `combine_out` when the symmetric combine-output path is
-  enabled. The combine autograd context releases it when downstream backward
-  reaches the combine output.
+  enabled and the block is not recomputed. The combine autograd context releases
+  it when downstream backward reaches the combine output.
 - Lease BF16 rowwise `combine_gather` when symmetric gather storage is used for
-  router-prob gradients. The combine autograd context releases it after
-  computing `grad_probs`.
+  router-prob gradients and the block is not recomputed. The combine autograd
+  context releases it after computing `grad_probs`.
 - The earlier FP8 Wgrad clone knob has been removed. Leased FP8 dispatch
   q/scales are saved by reference, so the lease is now the correctness boundary.
 
@@ -266,9 +276,10 @@ Still scratch/static:
   but the same storage is later reused as a backward grad destination that is
   returned to routed-expert backward. It should get a separate design if we see
   an actual lifetime race there.
-- FP8 `combine_in_q/scales` currently follow the same pattern as BF16
-  `combine_in`: forward payload is not read by combine backward, while backward
-  writes the grad payload into the same storage.
+- FP8 `combine_in_q/scales` follow the same pattern as BF16 `combine_in`:
+  forward payload is not read by combine backward, while backward writes the
+  grad payload into the same logical storage. They can live in the shared
+  scratch pool.
 
 Debugging note:
 

@@ -65,9 +65,9 @@ lifetime payloads
 The lease system owns only lifetime payloads. It does not replace all symmetric
 buffer caching.
 
-## What Is Leased
+## What Is Leased When Leases Are Active
 
-Current lifetime leases cover:
+When the runtime chooses the lease path, current lifetime leases cover:
 
 - BF16 `dispatch_out`
 - FP8 `dispatch_out_q`
@@ -78,6 +78,50 @@ Current lifetime leases cover:
 `dispatch_in`, split metadata, offsets, `combine_in`, and other scratch tensors
 remain ordinary cached/shared symmetric buffers unless a future bug proves they
 need autograd lifetime ownership.
+
+Whether the runtime chooses the lease path is configuration-dependent. The
+payload list above says what must be protected when a forward can save the
+payload for a later backward; it does not mean every run allocates these leases.
+
+## Setup-Dependent Lifetime Policy
+
+The rowwise no-sync path has three storage policies:
+
+```text
+lifetime lease
+    payload can be saved by autograd and reused only after backward releases it
+
+shared scratch pool
+    symmetric tensors reused across blocks/stages when the forward does not
+    need to preserve them for backward
+
+per-block static cache
+    resident fallback when a tensor is scratch but cannot be shared safely
+```
+
+The important modes are:
+
+| Setup | Lifetime behavior | Resident-memory consequence |
+| --- | --- | --- |
+| Training, no recompute/checkpoint | Use leases for autograd-visible rowwise payloads. | PP 1F1B outstanding forward count controls how many slots each block prewarms. |
+| `PER_LAYER_RECOMPUTE=True` / `recompute_each_block=True` | Force rowwise payloads into scratch mode. The original checkpointed forward does not hold leases; backward recomputes the payloads that real backward consumes. | Avoids multiplying large FP8 dispatch q/scales by PP high-water. With shared slots enabled, local PP stages can use one shared scratch set per rank. |
+| `recompute_all_blocks_by_chunk=True` | Same scratch policy as per-layer recompute for blocks in the chunk. | No lifetime lease high-water for those checkpointed block payloads. |
+| `recompute_block_keys` partial checkpointing | Checkpointed blocks use scratch; non-checkpointed blocks still use leases. | Mixed resident footprint. Do not assume the whole rank can share one global scratch set unless all local PP parts are checkpointed. |
+| `torch.no_grad()` / eval | No leases. | Scratch/static buffers only. |
+| TBO | Uses shared slots/lanes for transient buffers; non-checkpointed autograd-visible payloads still need leases. | Slot count is driven by TBO lanes plus any active lifetime leases. |
+| `torch.compile` with checkpointing | The model marks checkpointed blocks up front and forces scratch mode instead of relying on Python checkpoint-context detection inside the compiled path. | Compile should not reintroduce the old conservative lease high-water for recomputed blocks. |
+
+The rule of thumb is:
+
+```text
+If the setup saves a symmetric payload for a later backward, lease it.
+If the setup recomputes that payload before the real backward uses it, share it
+as scratch instead.
+```
+
+Changing recompute, PP schedule, TBO, or shared-slot knobs changes which side of
+that line a buffer is on. Re-evaluate both correctness lifetime and resident
+memory when changing those knobs.
 
 ## Lease Objects
 
@@ -200,6 +244,17 @@ include_combine_out  = need_combine_out  and share_combine_out  and not lease_co
 This prevents one tensor from being managed by both the TBO/shared-slot policy
 and the autograd lease policy.
 
+With recompute enabled, rowwise FP8 `dispatch_out_q/scales` can use
+`_NoSyncSymmSharedPool` when `ep_no_sync_share_dispatch_out=True`, because the
+original checkpointed forward does not preserve those q/scales for a later
+Wgrad. `combine_in_q/scales` are also scratch and can use the same shared pool.
+
+Under PP, each local `MoEFusedV2Transformer` model part used to construct its
+own shared pool. For fully recomputed local PP parts, the train module now
+passes the same `_NoSyncSymmSharedPool` through `apply_ep()` so local stages on
+one rank reuse one scratch set, provided they have the same EP process group and
+`ep_no_sync_shared_slots` value.
+
 ## Sizing vs Lifetime
 
 There are two separate problems:
@@ -237,9 +292,14 @@ walk schedule_impl.pipeline_order[rank]
   high_water[stage] = max(high_water[stage], active[stage])
 ```
 
-Each local model part receives the high-water for its pipeline stage. The count
-is per stage, not summed across local stages, because each MoE block owns its
-own lease pools.
+Each local model part receives the high-water for its pipeline stage. For
+non-recomputed blocks, the count is per stage, not summed across local stages,
+because each MoE block owns its own lease pools.
+
+For recomputed blocks, the PP high-water is not the right resident-memory
+multiplier for rowwise dispatch payloads. Those blocks force scratch mode, so
+the relevant sizing knob is the shared scratch slot count instead of the
+lifetime lease slot count.
 
 If the schedule cannot be inspected, the fallback is the number of pipeline
 microbatches.
@@ -281,18 +341,26 @@ OLMO_MOE_SYMM_LEASE_DEBUG=1
 OLMO_MOE_SYMM_LEASE_DEBUG_RANKS=0,1
 ```
 
-The debug output includes acquire/release events and pool high-water.
+The debug output includes allocation begin/end, prewarm slot count, free/in-use
+count, high-water, bytes per slot, total resident bytes for that pool, and
+acquire/release events. Use it when changing PP, recompute, capacity factor, or
+FP8 block size so the resident lease footprint stays explainable.
 
 ## Activation Checkpointing
 
 The rowwise path uses:
 
 ```python
-lease_lifetime_buffers = torch.is_grad_enabled() and not activation_checkpointing
+lease_lifetime_buffers = (
+    torch.is_grad_enabled()
+    and not activation_checkpointing
+    and not force_scratch_lifetime_buffers
+)
 ```
 
-So no leases are acquired for no-grad/eval forwards or forwards marked as
-activation checkpointing.
+So no leases are acquired for no-grad/eval forwards, forwards marked as
+activation checkpointing, or blocks that the model has explicitly forced into
+scratch mode because they are recomputed.
 
 The reason is that non-reentrant checkpointed forwards discard saved tensors.
 The backward recompute creates the payloads needed by the real backward path.
@@ -302,6 +370,13 @@ can make lifetime accounting look worse than it is.
 For checkpointed forwards, `dispatch_out` may still need symmetric storage as a
 rowwise PUT destination, but optional `combine_out` and `combine_gather`
 symmetric staging are disabled so they fall back to temporary tensors.
+
+This is deliberately decided from model setup as well as runtime context. The
+compiled checkpoint path may use a no-op context function, so relying only on
+Python-side checkpoint context detection can misclassify the original
+checkpointed forward as ordinary training. `MoEFusedV2Transformer` sets
+`block._ep_no_sync_force_scratch_lifetime_buffers` for checkpointed blocks
+during prewarm/setup, and the rowwise forward honors that flag.
 
 ## Compile Friendliness
 

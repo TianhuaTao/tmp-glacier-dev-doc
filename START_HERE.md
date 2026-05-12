@@ -74,6 +74,7 @@ Pipeline parallel:
 - `dev_notes/pipeline_parallel/interleaved_1f1b/runtime_notes.md`
 - `dev_notes/pipeline_parallel/bugs/pp_rowwise_dispatch_buffer_lifetime_bug.md`
 - `dev_notes/expert_parallel/nvshmem/symmetric_buffer_lifetime_leases.md`
+  when changing recompute, shared slots, FP8 capacity, or PP schedule shape.
 
 Rowwise FP8:
 
@@ -126,4 +127,3 @@ Distributed plumbing:
 
 If a note and the code disagree, trust the code and update the note. The mode
 matrix is intentionally a snapshot because this area changes quickly.
-
