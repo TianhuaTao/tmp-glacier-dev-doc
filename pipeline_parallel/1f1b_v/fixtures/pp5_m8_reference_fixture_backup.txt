@@ -1,0 +1,29 @@
+PP=5, m=8 1F1B-V reference symbol fixture backup
+
+This was extracted from the paper reference plot and was temporarily used as a
+golden fixture while developing the generic 1F1B-V schedule generator. It is
+kept here only as a comparison aid; runtime code should use the generic
+generator instead.
+
+Legend:
+F = low logical stage forward
+f = high logical stage forward
+B = high logical stage backward first slot
+W = high logical stage backward continuation slot
+b = low logical stage backward first slot
+w = low logical stage backward continuation slot
+
+Rank 0:
+FFFFFF   fBWfBWfBWfBW      fBWFbwfBWFbwfBW bwfBW bw  bw  bw  bw  bw
+
+Rank 1:
+ FFFFFF f f BWfBWfBW      fBWbwFfBWbwFfBWbw fBWbwBWbw  bw  bw  bw
+
+Rank 2:
+  FFFF f f f fBWFBW BW   fFbwBWfFbwBWfFbwBWfbw BWbwBWbw  bw  bw
+
+Rank 3:
+   FFFfFf f f   BWFBW bwfBWFbwfBWFbwfBWFbwfBW bw BWbwBWbw  bw
+
+Rank 4:
+    FfFfFfFf      BWbwFfBWbwFfBWbwFfBWbwFfBWbwBWbw BWbwBWbw

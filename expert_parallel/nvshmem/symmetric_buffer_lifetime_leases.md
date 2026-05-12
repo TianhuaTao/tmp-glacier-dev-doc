@@ -1,0 +1,338 @@
+# Rowwise Symmetric Buffer Lifetime Leases
+
+Date: 2026-05-12
+
+## Scope
+
+This note documents the symmetric-buffer lease design used by the EP no-sync
+rowwise path. The design is primarily about lifetime correctness under pipeline
+parallelism, but it also covers FP8 q/scale payloads, optional symmetric combine
+outputs, dry-run prewarm, and activation checkpointing.
+
+Main code paths:
+
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_buffers.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_rowwise.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tbo_rowwise.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/comm.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/model.py`
+- `OLMo-core/src/olmo_core/train/train_module/transformer/moe_train_module.py`
+
+The historical bug note is:
+
+- `dev_notes/pipeline_parallel/bugs/pp_rowwise_dispatch_buffer_lifetime_bug.md`
+
+## Why Leases Exist
+
+The EP no-sync rowwise path uses symmetric memory as the source/destination for
+NVSHMEM-style rowwise dispatch and combine. Some of these buffers are only
+transient scratch, but some become autograd-visible payloads.
+
+The critical example is `dispatch_out`:
+
+```text
+rowwise dispatch forward writes dispatch_out
+  -> routed up/gate grouped-mm uses dispatch_out as activation input
+  -> grouped-mm saves that input by reference for Wgrad
+  -> backward later reads the saved input
+```
+
+Without lifetime ownership, a later forward can reuse the same symmetric
+`dispatch_out` storage before the earlier grouped-mm backward computes Wgrad.
+This is easy to hit with PP because a rank may run several forwards before the
+matching backwards execute.
+
+The bug is not FP8-only. BF16 can silently compute wrong Wgrad from stale but
+finite activation-like values. FP8 tends to fail louder because stale q/scales
+can dequantize to huge values and produce `inf` grad norms.
+
+Autograd version counters do not protect us here because the writes happen
+through custom symmetric-memory kernels and detached aliases.
+
+## Design Rule
+
+Separate two classes of symmetric buffers:
+
+```text
+transient scratch
+    can be reused by schedule/TBO slots once the rowwise op finishes
+
+lifetime payloads
+    may be saved by autograd or consumed by a later backward, so reuse must be
+    controlled by the autograd lifetime
+```
+
+The lease system owns only lifetime payloads. It does not replace all symmetric
+buffer caching.
+
+## What Is Leased
+
+Current lifetime leases cover:
+
+- BF16 `dispatch_out`
+- FP8 `dispatch_out_q`
+- FP8 `dispatch_out_scales`
+- optional BF16 `combine_out`
+- optional BF16 `combine_gather`
+
+`dispatch_in`, split metadata, offsets, `combine_in`, and other scratch tensors
+remain ordinary cached/shared symmetric buffers unless a future bug proves they
+need autograd lifetime ownership.
+
+## Lease Objects
+
+The core data structures are in `ep_no_sync_buffers.py`:
+
+```text
+_NoSyncSymmLeaseTensorSpec
+    name, shape, dtype, device
+
+_NoSyncSymmLease
+    points to one slot in one pool
+    exposes tensor(name)
+    releases the slot exactly once
+
+_NoSyncSymmLeasePool
+    owns slots for one block and one logical payload type
+    tracks free and in-use slots
+    records high_water
+    freezes after dry run
+```
+
+Pools are per block and per payload family. For example:
+
+```text
+block17:dispatch_out
+block17:dispatch_out_rowwise_fp8
+block17:combine_out
+block17:combine_gather
+```
+
+This is intentional. Each MoE block has its own rowwise payload lifetimes, so a
+global lease pool would mix unrelated block pressure and complicate sizing.
+
+## Acquire And Release Flow
+
+The forward path acquires a lease before launching the rowwise op, then passes
+the non-tensor lease object into the custom autograd function. The lease is
+stored on `ctx`, and backward releases it after the payload is no longer needed.
+
+BF16 dispatch:
+
+```text
+acquire_ep_no_sync_dispatch_out_lease()
+  -> _DispatchRowwiseAutograd.apply(..., dispatch_out_lease, ...)
+  -> _DispatchRowwiseAutograd.backward()
+  -> ctx.dispatch_out_lease.release()
+```
+
+FP8 dispatch:
+
+```text
+acquire_ep_no_sync_fp8_dispatch_out_lease()
+  -> lease owns dispatch_out_q and dispatch_out_scales
+  -> _DispatchRowwiseFP8Autograd.apply(..., dispatch_out_lease, ...)
+  -> _DispatchRowwiseFP8Autograd.backward()
+  -> ctx.dispatch_out_lease.release()
+```
+
+BF16 combine:
+
+```text
+acquire_ep_no_sync_combine_out_lease()
+acquire_ep_no_sync_combine_gather_lease()
+  -> _RowwiseCombineWeightedAutograd.apply(..., leases, ...)
+  -> _RowwiseCombineWeightedAutograd.backward()
+  -> ctx.symm_combine_out_lease.release()
+  -> ctx.symm_gathered_routes_lease.release()
+```
+
+The release point is deliberately in backward, not in the scheduler. Autograd is
+the component that knows when the saved payload has actually been consumed.
+
+## BF16 Dispatch Lifetime
+
+The BF16 dispatch lifetime is:
+
+```text
+forward acquire lease
+  -> rowwise_dispatch_put writes leased dispatch_out
+  -> routed up/gate grouped-mm saves dispatch_out as Wgrad LHS
+  -> grouped-mm backward reads dispatch_out for Wgrad
+  -> grouped-mm dgrad may write into dispatch_out
+  -> dispatch backward consumes dispatch_out to produce source grad
+  -> dispatch backward releases lease
+```
+
+The key safety property is that the slot cannot be returned to the free list
+until the final dispatch backward runs.
+
+## FP8 Dispatch Lifetime
+
+The FP8 path has the same lifetime shape, but the true payload is q/scales:
+
+```text
+dispatch_out_q
+dispatch_out_scales
+```
+
+The logical high-precision tensor returned by the FP8 dispatch autograd function
+is not the authoritative storage. Routed experts consume the q/scales side
+payload, and Wgrad reconstructs its LHS from those saved q/scales.
+
+Therefore the lease owns both q and scales together. Reusing only one of them
+early would be equally incorrect.
+
+## Lease vs Shared Slots
+
+There is also `_NoSyncSymmSharedPool`, used for bounded shared symmetric slots,
+especially TBO lanes. That pool is a storage reuse mechanism, not an autograd
+lifetime mechanism.
+
+When a payload is leased, `get_ep_no_sync_buffers()` excludes that payload from
+the shared transient slot:
+
+```text
+include_dispatch_out = need_dispatch_out and share_dispatch_out and not lease_dispatch_out
+include_combine_out  = need_combine_out  and share_combine_out  and not lease_combine_out
+```
+
+This prevents one tensor from being managed by both the TBO/shared-slot policy
+and the autograd lease policy.
+
+## Sizing vs Lifetime
+
+There are two separate problems:
+
+```text
+sizing
+    how many lease slots must exist before the PP schedule starts?
+
+lifetime
+    which specific slot is still owned by a forward whose backward has not
+    consumed it?
+```
+
+The PP schedule-derived high-water only solves sizing. The lease solves
+lifetime.
+
+This distinction matters because symmetric-memory allocation is a collective
+rendezvous. Dynamically allocating a new symmetric tensor inside PP dry run can
+hang: different ranks are intentionally at different places in the pipeline
+schedule. So slots should be prewarmed before the schedule begins.
+
+But a prewarmed pool of `N` slots is not enough by itself. Without a lease, the
+allocator still does not know which slot is safe to reuse. Autograd-owned leases
+answer that question.
+
+## PP High-Water Prewarm
+
+When PP is enabled, the train module estimates the per-stage slot high-water
+after constructing the local `PipelineSchedule`:
+
+```text
+walk schedule_impl.pipeline_order[rank]
+  FORWARD       -> active[stage] += 1
+  FULL_BACKWARD -> active[stage] -= 1
+  high_water[stage] = max(high_water[stage], active[stage])
+```
+
+Each local model part receives the high-water for its pipeline stage. The count
+is per stage, not summed across local stages, because each MoE block owns its
+own lease pools.
+
+If the schedule cannot be inspected, the fallback is the number of pipeline
+microbatches.
+
+Manual override:
+
+```text
+OLMO_MOE_ROWWISE_LIFETIME_LEASE_SLOTS
+```
+
+Older name still accepted:
+
+```text
+OLMO_MOE_ROWWISE_DISPATCH_OUT_LEASE_SLOTS
+```
+
+If either env var is set, that value is used by the lease prewarm path instead
+of the schedule-derived PP count.
+
+Non-PP uses the lean default of one lifetime slot for ordinary
+non-checkpointed rowwise training.
+
+## Dry-Run Freeze
+
+`_NoSyncSymmLeasePool` freezes itself after the training global
+`dry_run_done` flag is set.
+
+Before freeze, a pool may grow if prewarm undersized it. After freeze, the pool
+must not allocate or reshape. If all slots are in use, or a free slot does not
+cover the requested shape/dtype/device, acquire raises.
+
+This is a useful failure mode: after dry run, unexpected lease growth means the
+prewarm policy was wrong or the runtime changed shape beyond what was planned.
+
+Debug env:
+
+```text
+OLMO_MOE_SYMM_LEASE_DEBUG=1
+OLMO_MOE_SYMM_LEASE_DEBUG_RANKS=0,1
+```
+
+The debug output includes acquire/release events and pool high-water.
+
+## Activation Checkpointing
+
+The rowwise path uses:
+
+```python
+lease_lifetime_buffers = torch.is_grad_enabled() and not activation_checkpointing
+```
+
+So no leases are acquired for no-grad/eval forwards or forwards marked as
+activation checkpointing.
+
+The reason is that non-reentrant checkpointed forwards discard saved tensors.
+The backward recompute creates the payloads needed by the real backward path.
+Holding leases during the original checkpointed forward would waste slots and
+can make lifetime accounting look worse than it is.
+
+For checkpointed forwards, `dispatch_out` may still need symmetric storage as a
+rowwise PUT destination, but optional `combine_out` and `combine_gather`
+symmetric staging are disabled so they fall back to temporary tensors.
+
+## Compile Friendliness
+
+Lease acquire, prewarm, and free-list management stay in Python and are wrapped
+with `torch.compiler.disable`. Compiled regions see normal tensor arguments.
+
+The lease object is a non-tensor custom-autograd argument stored on `ctx`, just
+like other runtime metadata such as process groups or group names. This keeps
+the compiled graph from having to model the pool or slot allocator.
+
+## What This Design Avoids
+
+This design avoids:
+
+- cloning BF16 dispatch outputs for Wgrad safety
+- cloning FP8 q/scales before Wgrad
+- coupling EP rowwise internals to PP stage IDs or microbatch IDs
+- writing a schedule-indexed slot allocator for every PP/TBO/checkpointing
+  variant
+- dynamic symmetric-memory allocation after dry run
+
+It does not remove the need to size memory carefully. It only gives each
+prewarmed slot a correct lifetime owner.
+
+## Rules Of Thumb
+
+- If a symmetric tensor can be saved by autograd or used by a later backward,
+  it probably needs a lease.
+- If a symmetric tensor is only an immediate scratch source/destination inside a
+  single rowwise op, cached/shared scratch is usually enough.
+- Do not use PP schedule order as the lifetime oracle. Use PP schedule order
+  only to prewarm enough slots.
+- Do not lease a tensor and also include it in the shared transient slot.
+- After dry run, new lease allocation should be treated as a bug.

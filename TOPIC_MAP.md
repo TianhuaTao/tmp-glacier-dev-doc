@@ -1,0 +1,145 @@
+# Dev Notes Topic Map
+
+Last updated: 2026-05-12
+
+This map is the catalog for `/workspace/dev_notes`. If you are debugging MoE V2
+for the first time, start with `START_HERE.md`, then use this map as the index.
+The root directory should stay small: this map, the first-hour route, and topic
+folders. Notes inside each folder may be current references, active design docs,
+investigation logs, or archived QA context.
+
+Status terms:
+
+- `Active design`: live design/implementation work.
+- `Current reference`: describes current behavior; not necessarily active work.
+- `Current assessment`: current state plus known risks/TODOs.
+- `Future design`: plausible direction, not the current implementation.
+- `Decision record`: settled rationale; revisit only if assumptions change.
+- `Resolved`: solved incident with useful architecture or future-design context.
+- `Fix note`: bug/fix record.
+- `Historical` / `Superseded`: old problem framing or design that has been
+  replaced by newer notes.
+- `Reference`: supporting background, repro notes, or saved fixture context.
+- `Paused investigation`: deliberately stopped for now.
+- `Archived`: preserved old QA/context.
+- `Snapshot`: time-sensitive external status; recheck before relying on it.
+
+## First Hour
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [MoE V2 debugging route](START_HERE.md) | Current reference | Starting a debugging session and needing the shortest route through architecture, mode identification, forward paths, DDP, optimizer, checkpointing, EP/NVSHMEM, FP8, and PP notes. |
+
+## MoE V2
+
+Folder: `moe/`
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [MoE V2 architecture overview](moe/v2_architecture_overview.md) | Current reference | Starting from scratch or trying to see how the MoE model, train module, EP/DDP, optimizer, FP8, checkpointing, and PP notes fit together. |
+| [MoE V2 train module orchestration](moe/train_module_orchestration.md) | Current reference | Understanding what `MoEV2TransformerTrainModule` owns: mesh construction, setup order, PP schedule attachment, prewarm, train/eval loops, optimizer calls, and checkpoint hooks. |
+| [MoE V2 supported-mode snapshot](moe/supported_modes.md) | Snapshot | Quickly identifying whether a BF16/FP8, rowwise/non-rowwise, TBO/no-TBO, PP/no-PP, OLMo/Torch symmetric-memory combination is current, legacy, controlled, or fails closed. |
+
+## Checkpointing
+
+Folder: `checkpointing/`
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [MoE FP8 checkpoint save memory and topology portability](checkpointing/moe_fp8_save_memory_and_topology_portability.md) | Resolved / future design | Investigating the fixed FP8 save OOM, checkpoint memory logging, or the longer-term topology-portable checkpoint format. |
+
+## FP8
+
+Folder: `fp8/`
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [FP8-only MoE expert params plan](fp8/moe_expert_params_fp8_only_plan.md) | Active design | Reducing resident expert-weight copies and moving expert model storage toward FP8 caches. |
+| [Rowwise EP FP8 no-TBO assessment](fp8/rowwise_ep/ep_no_tbo_assessment.md) | Current assessment | Deciding whether the current rowwise FP8 EP path is ready for controlled runs. |
+| [Rowwise EP FP8 fused autograd](fp8/rowwise_ep/fused_autograd.md) | Current reference / tuning TODOs | Understanding the fused rowwise FP8 dispatch-experts-combine autograd node and remaining backward hot spots. |
+| [MXFP8 Wgrad kernel problem](fp8/kernels/wgrad_kernel_problem.md) | Historical design note | Reviewing why exact natural-layout MXFP8 Wgrad is not the current path. |
+| [Two-chunk MXFP8 quantization](fp8/kernels/two_chunk_mxfp8_quantization.md) | Decision record / tuning TODOs | Understanding why rowwise FP8 recompute-mode up/gate save-Q uses two half-width quantization kernels instead of one full-width kernel. |
+| [PyTorch FP8 autograd status QA](fp8/pytorch_fp8_autograd_status_qa.md) | Snapshot | Reasoning about PyTorch FP8 dtype/autograd limitations. Recheck upstream release status before citing as current. |
+| [Fused SwiGLU and MXFP8 quantization QA](fp8/archive/fused_swiglu_quant_qa.md) | Archived QA | Looking for historical kernel-tuning ideas around fused SwiGLU + rowwise MXFP8 quantization. |
+
+## DDP
+
+Folder: `ddp/`
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [MoE multi-group DDP backend](ddp/multigroup_ddp_backend.md) | Current reference | Understanding why MoE V2 uses OLMo-owned DDP instead of FSDP, stock DDP, or `replicate()`, and how grad buffers, FP8, PP, EP groups, and the optimizer fit together. |
+
+## Optimizer
+
+Folder: `optimizer/`
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [MoE Fused V2 optimizer state layout](optimizer/moe_fused_v2_optimizer_state_layout.md) | Current reference / future layout note | Understanding MoE optimizer parameter groups, DTensor state sharding, state suffixes, gradient intake, EP checkpoint layout, or the future concat-then-shard idea. |
+
+## Expert Parallel Runtime
+
+Folder: `expert_parallel/`
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [MoE block forward path map](expert_parallel/forward_paths/moe_block_forward_paths.md) | Current reference | Understanding which MoE forward implementation runs for no-EP, sync 1D EP, no-sync EP, rowwise EP, TBO, and rowwise FP8 combinations. |
+| [NCCL vs NVSHMEM for expert parallel](expert_parallel/backends/nccl_vs_nvshmem.md) | Decision record | Choosing or revisiting the EP communication backend. |
+| [OLMo-owned vs Torch symmetric memory](expert_parallel/nvshmem/olmo_vs_torch_symmetric_memory.md) | Current reference | Understanding `OLMO_USE_OWN_SYMM_MEM`, OLMo-owned NVSHMEM allocation, Torch `_symmetric_memory`, and which backend supports each EP no-sync path. |
+| [Rowwise dispatch/combine GET/PUT kernel stack](expert_parallel/nvshmem/rowwise_dispatch_combine_get_put.md) | Current reference | Building the right mental model across logical dispatch/combine, Python autograd names, C++/CUDA wrappers, and NVSHMEM GET/PUT primitives. |
+| [Symmetric buffer lifetime leases](expert_parallel/nvshmem/symmetric_buffer_lifetime_leases.md) | Current reference | Understanding how EP no-sync rowwise symmetric buffers avoid PP lifetime bugs, stale dispatch payloads, and dynamic symmetric-memory allocation. |
+| [TBO comm stream ordering](expert_parallel/nvshmem/tbo_comm_stream_ordering.md) | Fix note | Debugging rowwise EP two-batch-overlap ordering or NVSHMEM stream selection. |
+| [NVSHMEM bootstrap world and teams](expert_parallel/nvshmem/bootstrap_world_and_teams.md) | Reference | Debugging NVSHMEM initialization, teams, process-group assumptions, or allocation-sequence padding. |
+| [IBGDA PUT source memory requirement](expert_parallel/nvshmem/ibgda_put_source_memory_requirement.md) | Reference / repro | Debugging cross-node NVSHMEM IBGDA hangs or source-memory visibility. |
+| [Static CUDA graph progress](expert_parallel/cudagraph/static_cudagraph_progress.md) | Paused investigation | Reviewing why static-shape EP no-sync rowwise CUDA graph replay is not currently worth pursuing, especially under PP. |
+
+## Pipeline Parallel
+
+Folder: `pipeline_parallel/`
+
+### 1F1B-V
+
+Folder: `pipeline_parallel/1f1b_v/`
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [Implementation notes](pipeline_parallel/1f1b_v/implementation_notes.md) | Current assessment / tuning TODOs | Understanding the implemented 1F1B-V runtime, memory/throughput measurements, overlap policy, and remaining speed experiments. |
+| [General schedule problem](pipeline_parallel/1f1b_v/general_schedule_problem.md) | Historical problem statement | Reading the original 1F1B-V scheduling problem framing; superseded by the implemented generic symbolic generator notes. |
+| [Schedule optimizer design](pipeline_parallel/1f1b_v/schedule_optimizer_design.md) | Superseded design note | Reviewing the older exact-oracle/pattern-generator plan; production now uses the generic symbolic generator and later tuning notes. |
+| [PP5 M8 reference fixture backup](pipeline_parallel/1f1b_v/fixtures/pp5_m8_reference_fixture_backup.txt) | Fixture | Comparing generated schedules against the saved reference case. |
+| [Pattern generator advice](pipeline_parallel/1f1b_v/archive/advice_on_pattern_generator.md) | Archived QA | Historical rationale for using a symbolic pattern generator instead of a greedy ready queue. |
+
+### Interleaved 1F1B
+
+Folder: `pipeline_parallel/interleaved_1f1b/`
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [Runtime notes](pipeline_parallel/interleaved_1f1b/runtime_notes.md) | Current reference | Understanding OLMo's custom loop-style interleaved 1F1B schedule, PP stage placement, P2P overlap, and DDP sync timing. |
+
+### Pipeline P2P
+
+Folder: `pipeline_parallel/p2p/`
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [One-sided pipeline P2P design](pipeline_parallel/p2p/one_sided_pipeline_p2p_design.md) | Future design | Investigating pipeline P2P overlap, NCCL send/recv residency, or one-sided alternatives. |
+| [NCCL versioning for RMA extension](pipeline_parallel/p2p/nccl_versioning_for_rma_extension.md) | Reference | Sorting out compiled NCCL, packaged NCCL, runtime `libnccl.so`, and RMA API availability. |
+
+### Pipeline Bugs
+
+Folder: `pipeline_parallel/bugs/`
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [PP rowwise dispatch buffer lifetime bug](pipeline_parallel/bugs/pp_rowwise_dispatch_buffer_lifetime_bug.md) | Fix note | Reviewing the PP + EP rowwise no-sync Wgrad corruption that motivated symmetric-buffer lifetime leases. |
+
+## Maintenance Rules
+
+- Put new notes in a topic folder, not directly under `dev_notes/`.
+- Add every new note to this map with a one-line "read when" description.
+- Mark notes with the status terms above so readers know whether the note is
+  live work, current reference material, or historical context.
+- Prefer specific filenames over generic names like `README.md`.
+- If a note becomes stale but still useful, move it into a topic-local `archive/` folder and say what replaced it.
