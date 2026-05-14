@@ -1,4 +1,4 @@
-# SYB MoE Training Subsystems
+# MoE Training Subsystems
 
 Date: 2026-05-12
 
