@@ -78,6 +78,7 @@ Pipeline parallel:
 
 Rowwise FP8:
 
+- `dev_notes/fp8/mxfp8_linear_attention_projections.md`
 - `dev_notes/fp8/rowwise_ep/ep_no_tbo_assessment.md`
 - `dev_notes/fp8/rowwise_ep/fused_autograd.md`
 - `dev_notes/fp8/moe_expert_params_fp8_only_plan.md`

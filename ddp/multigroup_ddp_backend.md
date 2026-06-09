@@ -192,6 +192,42 @@ for all non-final microbatch backwards.
 The missing-grad handling matters for MoE because imbalanced routing can leave
 some expert parameters unused on a microbatch.
 
+## Expert Gradient Scaling
+
+`MultiGroupDistributedDataParallel` averages each bucket over that bucket's
+own process group:
+
+```text
+dense params:  divide by dense DP size
+expert params: divide by EP-DP size
+```
+
+At the DDP buffer level, expert gradients are therefore scaled by
+`1 / ep_dp_size`, not by `1 / dense_dp_size`.
+
+This is intentional because the EP forward path dispatches routed tokens across
+the EP-MP dimension before local expert compute. A local expert shard's raw
+autograd gradient has already seen contributions from the EP-MP ranks for that
+expert-parallel group. After DDP averages over EP-DP, `MoEFusedV2Optimizer`
+copies the reduced model gradient into `main_grad` and divides EP params by
+`ep_mp_size`.
+
+End-to-end optimizer-consumed expert gradients are therefore:
+
+```text
+(1 / ep_dp_size) * (1 / ep_mp_size)
+  = 1 / (ep_dp_size * ep_mp_size)
+  = 1 / dense_dp_size
+```
+
+This is equivalent to Megatron's expert-gradient pre-scale
+`edp_size / dp_size`, but the factor is applied in OLMo at optimizer grad
+intake rather than inside the DDP reducer. If you inspect
+`param._main_grad_fp32` immediately after DDP finalization, expert grads still
+reflect only the EP-DP average. If you inspect optimizer `main_grad` or grad
+norms after `_copy_model_grads_to_main_grads()`, they reflect the full dense-DP
+scaling.
+
 ## FP8 Weight-Store Integration
 
 FP8 expert weights can have logical gradient storage outside normal

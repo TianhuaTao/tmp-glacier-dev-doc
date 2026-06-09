@@ -156,6 +156,38 @@ The reason is that NVSHMEM-backed `symm_mem.empty()` bootstraps through group
 therefore tries to alias the EP group metadata as group `"0"` before the first
 symmetric allocation.
 
+Historical Torch 2.10 -> 2.11 root cause:
+
+- Torch 2.10 did not have a public subgroup-scoped
+  `symm_mem.empty(group=...)` allocation API. The NVSHMEM allocator rejected an
+  allocation group name, then initialized NVSHMEM through Python
+  `get_group_info("0")`.
+- Old OLMo code aliased SymmMem group `"0"` to the EP process group before
+  allocation. With torch 2.10, `empty()` therefore initialized NVSHMEM over the
+  EP subgroup, so an EP/PP stage whose four ranks entered allocation did not
+  wait for the other PP stage.
+- Torch commit `31fadcbabe43256c31cfe6ed666e58daa6ab3085`
+  (`[SymmMem] Deprecate enable_symm_mem_for_group`, 2026-01-10) changed the
+  NVSHMEM allocator to resolve group `"0"` in C++ with
+  `resolve_process_group("0")`. That bypassed OLMo's Python
+  `_SymmetricMemory.set_group_info("0", ...)` alias, so group `"0"` became the
+  real global c10d process group.
+- Torch commit `989c482488356da1ba10f4bfd8f6411836a7cece`
+  (`[SymmMem] Back symm_mem.empty() with implicit pool`, 2026-01-12) added the
+  implicit CUDA mempool path. `TORCH_SYMMMEM_IMPLICIT_POOL=0` can change when
+  backend allocation happens, but it does not make Torch SymmMem allocation
+  subgroup-scoped.
+- Observed old-result split: old OLMo commit
+  `42a4484b66ab5f3428802d861e71c21e7a57a6ca` ran with torch `2.10.0+cu128`,
+  but hung in a torch 2.11-era environment. That points to runtime SymmMem
+  group resolution, not only to the later OLMo refactor.
+- Source checks: compare
+  `torch/csrc/distributed/c10d/symm_mem/NVSHMEMSymmetricMemory.cu` at
+  `v2.10.0` and `v2.11.0` in `/workspace/ref/pytorch`; inspect
+  `torch/distributed/_symmetric_memory/__init__.py` at `989c4824883`; inspect
+  old OLMo commit `42a4484b66ab5f3428802d861e71c21e7a57a6ca` in
+  `/workspace/OLMo-core`.
+
 Why it still matters:
 
 - It backs the legacy no-sync 1D path through `torch.ops.symm_mem.all_to_all_vdev`.

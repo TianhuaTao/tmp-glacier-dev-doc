@@ -386,8 +386,11 @@ and expects the FP32 accumulation-buffer contract.
 `_copy_model_grads_to_main_grads()`
     Used when DDP already all-reduced model grads. It narrows the local model
     grad into the same local layout as `main`. For EP-DP params it additionally
-    divides by `ep_mp_world_size`, because each EP-MP rank's local grad already
-    represents a different shard of the expert-parallel computation.
+    divides by `ep_mp_world_size`. `MultiGroupDistributedDataParallel` has
+    already averaged expert grads over EP-DP, while local expert compute already
+    saw tokens dispatched across EP-MP. The final optimizer `main_grad` scaling
+    is therefore `1 / (ep_dp_world_size * ep_mp_world_size)`, which is the dense
+    DP scaling.
 
 After the optimizer step:
 
