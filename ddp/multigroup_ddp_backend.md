@@ -45,7 +45,8 @@ model part:
 
 ```text
 dense parameters
-  reduce over dense DP group
+  reduce over dense DP group, or dense DP x CP group when context
+  parallelism is enabled
 
 EP-sharded expert parameters
   reduce over EP_DP group
@@ -103,17 +104,21 @@ the parts that matter for MoE:
 - FP8 logical weight-store grad zero/sync hooks
 
 `MoEFusedV2Transformer.apply_dp()` builds it after EP has tagged sharded
-modules. The process group selector is:
+modules. The train module may pass explicit process groups. With CP enabled,
+the dense group is the flattened dense `dp x cp` group, while expert params use
+the folded `ep_dp` group.
+
+The effective process group selector is:
 
 ```text
 if param belongs to an EP-sharded module:
-    process group = ep_mesh["ep_dp"].get_group()
+    process group = explicit expert group or ep_mesh["ep_dp"].get_group()
 else:
-    process group = dp_mesh.get_group()
+    process group = explicit dense group or dp_mesh.get_group()
 ```
 
-When EP is disabled, `epdp_group` falls back to the dense DP group, so the same
-wrapper still works as ordinary single-group DDP.
+When EP is disabled, `epdp_group` falls back to the dense parameter group, so
+the same wrapper still works as ordinary single-group DDP or dense DP x CP.
 
 ## Bucket Design
 
@@ -198,12 +203,16 @@ some expert parameters unused on a microbatch.
 own process group:
 
 ```text
-dense params:  divide by dense DP size
+dense params:  divide by dense DP x CP size when CP is enabled, otherwise dense DP size
 expert params: divide by EP-DP size
 ```
 
-At the DDP buffer level, expert gradients are therefore scaled by
-`1 / ep_dp_size`, not by `1 / dense_dp_size`.
+With CP enabled, "dense DP size" for dense-parameter synchronization means the
+dense DP x CP process group size. CP contributes partial sequence gradients for
+the same dense parameter replica and must participate in the dense all-reduce.
+
+At the DDP buffer level, expert gradients are scaled by `1 / ep_dp_size`, not
+by the dense DP x CP size.
 
 This is intentional because the EP forward path dispatches routed tokens across
 the EP-MP dimension before local expert compute. A local expert shard's raw
@@ -217,16 +226,16 @@ End-to-end optimizer-consumed expert gradients are therefore:
 ```text
 (1 / ep_dp_size) * (1 / ep_mp_size)
   = 1 / (ep_dp_size * ep_mp_size)
-  = 1 / dense_dp_size
+  = 1 / folded_dense_dp_cp_size
 ```
 
 This is equivalent to Megatron's expert-gradient pre-scale
-`edp_size / dp_size`, but the factor is applied in OLMo at optimizer grad
-intake rather than inside the DDP reducer. If you inspect
-`param._main_grad_fp32` immediately after DDP finalization, expert grads still
-reflect only the EP-DP average. If you inspect optimizer `main_grad` or grad
-norms after `_copy_model_grads_to_main_grads()`, they reflect the full dense-DP
-scaling.
+`edp_size / dp_size`, with CP folded into the dense-DP pool. The factor is
+applied in OLMo at optimizer grad intake rather than inside the DDP reducer. If
+you inspect `param._main_grad_fp32` immediately after DDP finalization, expert
+grads still reflect only the EP-DP average. If you inspect optimizer
+`main_grad` or grad norms after `_copy_model_grads_to_main_grads()`, they
+reflect the full folded dense-DP x CP scaling.
 
 ## FP8 Weight-Store Integration
 

@@ -17,6 +17,7 @@ OLMo-core/src/olmo_core/train/train_module/transformer/moe_train_module.py
 Related notes:
 
 - `dev_notes/moe/v2_architecture_overview.md`
+- `dev_notes/moe/context_parallel.md`
 - `dev_notes/ddp/multigroup_ddp_backend.md`
 - `dev_notes/optimizer/moe_fused_v2_optimizer_state_layout.md`
 - `dev_notes/checkpointing/moe_fp8_save_memory_and_topology_portability.md`
@@ -36,6 +37,7 @@ The high-level lifecycle is:
 validate training config
   -> build dense and MoE meshes
   -> split model for PP, if enabled
+  -> apply CP to local model parts, if enabled
   -> apply EP to routed experts, if enabled
   -> initialize weights and prewarm EP no-sync symmetric buffers
   -> wrap model parts with MultiGroupDistributedDataParallel
@@ -52,7 +54,10 @@ The train module currently assumes:
 - Model type is `MoEFusedV2Transformer`.
 - Distributed training is required.
 - Data parallel config is required and must be DDP-style.
-- Tensor parallel and context parallel are rejected.
+- Tensor parallel is rejected.
+- Context parallel is supported for the current Ulysses CP envelope: synced EP
+  and rowwise EP no-sync, with or without PP. CP + TBO, CP eval, and CP +
+  legacy non-rowwise EP no-sync fail closed.
 - Pipeline parallel is supported through the custom pipeline schedule path.
 - Generic `Float8Config` is rejected here; MoE rowwise FP8 is a model/EP path
   feature, not the old transformer-wide float8 path.
@@ -69,14 +74,25 @@ The train module builds two meshes:
 
 ```text
 dense mesh:
-  (pp?, dp)
+  (pp?, dp, cp?)
 
 moe mesh:
   (pp?, ep_dp, ep_mp)
 ```
 
-The dense mesh is for non-expert parameters and pipeline placement. The MoE mesh
-is for expert ownership:
+The dense mesh is for data-loader DP, CP attention/input sharding, non-expert
+parameters, and pipeline placement. The MoE mesh is for expert ownership.
+
+When CP is enabled, the MoE mesh folds the dense `dp x cp` pool into
+`ep_dp x ep_mp` so EP workers are shared across CP ranks:
+
+```text
+folded_dp_cp = dense_dp * cp
+ep_dp        = folded_dp_cp / ep
+ep_mp        = ep
+```
+
+Expert axes:
 
 ```text
 EP_MP:
@@ -92,10 +108,16 @@ The train module also stores process groups derived from those meshes:
 ```text
 pp_group
 dp_group
+cp_group
+dense_dp_cp_group
 ep_dp_group
 ep_mp_group
 ep_mp_high_priority_group
 ```
+
+`dp_group` excludes CP and is used for data loading. `dense_dp_cp_group`
+includes both DP and CP and is used for dense parameter reduction and PP scalar
+metric reduction.
 
 The high-priority EP-MP NCCL group is created when CUDA/NCCL is available. It is
 passed into `apply_ep()` so expert-parallel communication can use a separate
@@ -110,6 +132,7 @@ Order:
 ```text
 optional PP split
   -> model_part.apply_pp(...)
+  -> model_part.apply_cp(...), if CP is enabled
   -> model_part.apply_ep(...), if EP is enabled
   -> activation checkpointing, if configured
   -> init_model_weights(...)
@@ -120,8 +143,11 @@ optional PP split
 Important details:
 
 - PP splitting happens before EP and DP wrapping.
+- CP is applied after PP splitting and before EP/DDP wrapping.
 - `apply_ep()` marks/shards expert modules and installs EP process-group
   knowledge into the model.
+- With CP + PP, the train module pre-shards token inputs and propagates
+  `cp_already_sharded` / `cp_original_seq_len` through the custom schedule.
 - `init_model_weights()` also prewarms EP no-sync symmetric buffers.
 - `apply_dp()` wraps each local model part with
   `MultiGroupDistributedDataParallel`.
@@ -320,7 +346,7 @@ Use this split when debugging:
 | --- | --- |
 | Train module | Setup order, meshes, process groups, PP schedule attachment, prewarm calls, train/eval loops, optimizer/checkpoint call order. |
 | Model/block | Forward-path selection, EP application, PP application, FP8 cache refresh implementation, auxiliary metrics. |
-| `MultiGroupDistributedDataParallel` | Dense-DP and EP-DP gradient reduction, buckets, no-sync, FP8 weight-store grad sync. |
+| `MultiGroupDistributedDataParallel` | Dense DP x CP and EP-DP gradient reduction, buckets, no-sync, FP8 weight-store grad sync. |
 | `MoEFusedV2Optimizer` | FP32 main params, AdamW/Muon states, grad intake, clipping/skip-step behavior, checkpoint state tensors. |
 | Trainer/checkpointer | Global loop, checkpoint directory layout, trainer state, calling the train-module direct checkpoint hooks. |
 
@@ -331,6 +357,7 @@ Use this split when debugging:
 - Eval-only still needs precision casting and FP8 cache refresh.
 - PP changes when prewarm can be fully sized; some rowwise lifetime sizing needs
   the pipeline schedule, so it happens in `on_attach()`.
+- CP is a sequence-parallel axis, not data-loader DP. If CP ranks receive
+  different instances, the topology is wrong.
 - Loss logging under PP only comes from final-stage outputs, then the train
   module propagates scalar metrics across the PP group.
-

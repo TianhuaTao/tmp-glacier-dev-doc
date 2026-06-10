@@ -152,14 +152,16 @@ aliases it, so restore-back is usually a no-op for those states.
 `MoEV2TransformerTrainModule._build_world_mesh()` builds two meshes:
 
 ```text
-dense mesh: (pp?, dp)
+dense mesh: (pp?, dp, cp?)
 moe mesh:   (pp?, ep_dp, ep_mp)
 ```
 
-When PP is enabled, the PP dimension is first in both meshes. Then:
+When PP is enabled, the PP dimension is first in both meshes. With CP enabled,
+the dense `dp x cp` pool is folded before building the MoE mesh. Then:
 
 ```text
-ep_dp_world_size = dense_dp_world_size / ep.degree
+folded_dp_cp_world_size = dense_dp_world_size * cp_world_size
+ep_dp_world_size = folded_dp_cp_world_size / ep.degree
 ep_mp_world_size = ep.degree
 ```
 

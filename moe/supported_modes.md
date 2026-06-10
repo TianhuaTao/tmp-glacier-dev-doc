@@ -40,6 +40,10 @@ TBO:
 PP:
   pp_config is not None
 
+CP:
+  cp_config is not None
+  currently use Ulysses CP for MoE V2 training paths
+
 Symmetric-memory backend:
   OLMO_USE_OWN_SYMM_MEM=1  # OLMo-owned, default
   OLMO_USE_OWN_SYMM_MEM=0  # Torch private symmetric-memory backend
@@ -73,6 +77,31 @@ schedule or model size was recently tested.
 | No-sync rowwise EP + TBO | FP8/MXFP8 | rowwise no-sync | Yes | No | OLMo-owned would be required | Fails closed | forward path map, FP8 no-TBO assessment |
 | Static CUDA graph rowwise path | BF16 first, FP8 structurally considered | rowwise no-sync | No | No | OLMo-owned | Paused | static CUDA graph progress note |
 
+## CP Support Snapshot
+
+CP is a sequence/context model-parallel axis. It is not data-loader DP. CP ranks
+in the same CP group should receive the same instance and split the sequence
+dimension.
+
+| Scenario | CP style | EP path | PP | Status | First place to verify |
+| --- | --- | --- | --- | --- | --- |
+| CP + synced EP | Ulysses | non-rowwise sync | No | Current | `moe/context_parallel.md`, CP tests |
+| CP + rowwise no-sync EP | Ulysses | rowwise no-sync | No | Current / controlled | `moe/context_parallel.md`, rowwise CP train-module test |
+| CP + synced EP + PP | Ulysses | non-rowwise sync | Yes | Current / controlled | `moe/context_parallel.md`, 8-GPU CP+EP+PP smoke |
+| CP + rowwise no-sync EP + PP | Ulysses | rowwise no-sync | Yes | Current / controlled | `moe/context_parallel.md`, 8-GPU rowwise CP+EP+PP smoke |
+| CP + legacy non-rowwise no-sync EP | Ulysses | non-rowwise no-sync | Any | Fails closed | train module validation |
+| CP + TBO | Ulysses | any EP path | Any | Fails closed | train module validation |
+| CP eval/PPL | Ulysses | any EP path | Any | Not supported | `eval_batch()` validation |
+
+The `OLMoE3-dev-260518-testrun.py` family exposes
+`OLMOE3_TESTRUN_CP_DIM`; `testrun11-nopp-cp2-ep4-bf16-norecompute` is the
+current folded CP+EP launch wrapper.
+
+CP support is currently a functional/topology baseline, not a throughput-tuned
+path. The long CP testrun completed, but FLOPs/MFU were much lower than the
+matched non-CP run. Expect substantial optimization headroom; bandwidth and
+communication overlap are the main known bottlenecks.
+
 ## Backend Rules Of Thumb
 
 Use OLMo-owned symmetric memory for current rowwise work:
@@ -98,6 +127,8 @@ Important constraints:
   can hang when stages allocate unevenly.
 - Rowwise FP8 TBO is not a "maybe slow" mode. It is intentionally disabled
   until per-lane FP8 q/scale buffer contracts exist.
+- For CP, prefer Ulysses. Ring CP depends on ring-flash-attn and is not the
+  current MoE V2 training target.
 
 ## When Updating This File
 
@@ -110,5 +141,5 @@ Good update triggers:
 - a legacy mode is removed
 - a new backend becomes the default
 - PP compatibility changes
+- CP compatibility changes
 - rowwise FP8 TBO gets per-lane q/scale buffers
-

@@ -13,13 +13,15 @@ detail.
 1. **Configuration And Launch Surface**
 
    Train scripts, model-size recipes, mesh dimensions, feature flags, run-mode
-   selection, environment assumptions, and entry-point conventions.
+   selection, CP/EP/PP topology choices, environment assumptions, and
+   entry-point conventions.
 
 2. **Train Module Orchestration**
 
    `MoEV2TransformerTrainModule`: model-part construction, setup order, mesh
-   construction, PP split attachment, EP/DDP application, optimizer creation,
-   dry run, prewarm, training/eval loop integration, and checkpoint hooks.
+   construction, PP split attachment, CP application, EP/DDP application,
+   optimizer creation, dry run, prewarm, training/eval loop integration, and
+   checkpoint hooks.
 
 3. **MoE Model Architecture**
 
@@ -81,4 +83,3 @@ detail.
 
     DCP save/load, topology portability, FP8 save-memory behavior, optimizer and
     model state serialization, and HF conversion/eval/inference paths.
-

@@ -65,6 +65,10 @@ PP
 dense DP
   replicas for dense/non-EP parameters
 
+CP
+  context/sequence parallel axis; ranks share input instances and shard the
+  sequence dimension
+
 EP_MP
   expert-model-parallel axis; ranks own different expert shards
 
@@ -76,8 +80,8 @@ The usual mental model:
 
 ```text
 dense params:
-  replicated over dense DP
-  reduced over dense DP
+  replicated over dense DP x CP
+  reduced over dense DP x CP
 
 expert params:
   sharded over EP_MP
@@ -85,8 +89,21 @@ expert params:
   reduced over EP_DP
 ```
 
-PP can wrap either of those layouts by splitting layers across stages. PP rank
-membership should not be confused with expert ownership.
+With CP, the MoE mesh folds dense DP x CP into EP_DP x EP_MP. This lets CP
+ranks share the same EP workers instead of creating separate EP groups per CP
+rank.
+
+Current CP support should be read as correctness/topology support. It is not
+throughput optimized yet: observed per-device FLOPs/MFU are low with CP enabled,
+and the likely optimization space is communication overlap and bandwidth
+pressure around Ulysses all-to-all plus MoE dispatch/combine.
+
+PP can wrap these layouts by splitting layers across stages. PP rank membership
+should not be confused with expert ownership.
+
+Read next:
+
+- `dev_notes/moe/context_parallel.md`
 
 ## Setup Lifecycle
 
@@ -95,6 +112,7 @@ The train module is the orchestrator. The high-level order is:
 ```text
 build model parts
   -> apply PP split if PP is enabled
+  -> apply CP if CP is enabled
   -> apply EP to MoE blocks/experts
   -> apply DP wrapper
   -> build optimizer
@@ -171,7 +189,7 @@ different groups:
 
 ```text
 dense parameters
-  -> dense DP group
+  -> dense DP x CP group when CP is enabled, otherwise dense DP group
 
 expert-sharded parameters
   -> EP_DP group
@@ -291,6 +309,7 @@ Read next:
 | Cross-node IBGDA rowwise hang | `expert_parallel/nvshmem/ibgda_put_source_memory_requirement.md` |
 | FP8 save OOM or checkpoint peak | `checkpointing/moe_fp8_save_memory_and_topology_portability.md` |
 | Wrong/inf Wgrad under PP rowwise | `expert_parallel/nvshmem/symmetric_buffer_lifetime_leases.md` |
+| CP topology, folded EP, or CP parity confusion | `moe/context_parallel.md` |
 | Dense vs expert grad reduction confusion | `ddp/multigroup_ddp_backend.md` |
 | Optimizer state layout confusion | `optimizer/moe_fused_v2_optimizer_state_layout.md` |
 | TBO/rowwise ordering issue | `expert_parallel/nvshmem/tbo_comm_stream_ordering.md` |

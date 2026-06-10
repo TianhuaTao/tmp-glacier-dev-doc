@@ -24,7 +24,9 @@ groups:
 
 ```text
 pg = "dp"
-    Dense/non-EP parameters. These use the dense DP mesh.
+    Dense/non-EP parameters. These use the dense DP optimizer mesh. When CP is
+    enabled, dense gradients have already been synchronized over the dense
+    DP x CP process group before optimizer intake.
 
 pg = "ep_dp"
     Parameters owned by modules marked `_ep_sharded=True`, including enabled
@@ -57,7 +59,7 @@ first inside each DP/EP partition.
 The optimizer expects the train module to provide:
 
 ```text
-dense mesh: (pp?, dp)
+dense mesh: (pp?, dp, cp?)
 moe mesh:   (pp?, ep_dp, ep_mp)
 ```
 
@@ -69,12 +71,16 @@ ep_dp_mesh = moe_mesh["ep_dp"]
 ep_mp_mesh = moe_mesh["ep_mp"]
 ```
 
-`pg="dp"` states live on `dp_mesh`.
+`pg="dp"` states live on `dp_mesh`. CP is currently a dense parameter
+synchronization axis, not a dense optimizer-state sharding axis, so dense
+optimizer states are duplicated across CP ranks.
 
 `pg="ep_dp"` states live on `ep_dp_mesh`. The local model parameter is already
 an EP-MP shard, so the optimizer state for that parameter covers only that
-rank's logical expert shard. The `ep_mp` dimension is accounted for when saving,
-loading, norming, and copying the full logical expert state.
+rank's logical expert shard. With CP, the train module folds dense DP x CP into
+`ep_dp x ep_mp`, so expert optimizer scaling still accounts for the full folded
+pool. The `ep_mp` dimension is accounted for when saving, loading, norming, and
+copying the full logical expert state.
 
 ## State Keys
 
@@ -203,6 +209,8 @@ That means sharding depends on every individual parameter's flattened length
 being divisible by the DP or EP-DP world size. This can bite us when:
 
 - DP or EP-DP rank count is large.
+- CP is enabled and future optimizer-state sharding wants to include CP instead
+  of duplicating dense optimizer states across CP ranks.
 - Hidden dimensions or expert dimensions have unusual sizes.
 - FP8 logical stores introduce shapes that are not friendly multiples of the
   optimizer mesh size.

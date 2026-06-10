@@ -1,6 +1,6 @@
 # Dev Notes Topic Map
 
-Last updated: 2026-05-24
+Last updated: 2026-06-10
 
 This map is the catalog for `/workspace/dev_notes`. If you are debugging MoE V2
 for the first time, start with `START_HERE.md`, then use this map as the index.
@@ -46,6 +46,7 @@ Folder: `moe/`
 | --- | --- | --- |
 | [MoE V2 architecture overview](moe/v2_architecture_overview.md) | Current reference | Starting from scratch or trying to see how the MoE model, train module, EP/DDP, optimizer, FP8, checkpointing, and PP notes fit together. |
 | [MoE V2 train module orchestration](moe/train_module_orchestration.md) | Current reference | Understanding what `MoEV2TransformerTrainModule` owns: mesh construction, setup order, PP schedule attachment, prewarm, train/eval loops, optimizer calls, and checkpoint hooks. |
+| [MoE V2 context parallelism](moe/context_parallel.md) | Current reference | Understanding CP mesh folding, DP x CP dense sync, shared EP workers, PP input sharding, support status, tests, and the testrun CP wrapper. |
 | [MoE V2 supported-mode snapshot](moe/supported_modes.md) | Snapshot | Quickly identifying whether a BF16/FP8, rowwise/non-rowwise, TBO/no-TBO, PP/no-PP, OLMo/Torch symmetric-memory combination is current, legacy, controlled, or fails closed. |
 
 ## Checkpointing

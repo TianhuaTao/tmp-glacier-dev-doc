@@ -28,6 +28,7 @@ rowwise or legacy 1D?
 BF16 or rowwise FP8?
 TBO on or off?
 PP on or off?
+CP on or off?
 OLMO_USE_OWN_SYMM_MEM=1 or 0?
 ```
 
@@ -75,6 +76,13 @@ Pipeline parallel:
 - `dev_notes/pipeline_parallel/bugs/pp_rowwise_dispatch_buffer_lifetime_bug.md`
 - `dev_notes/expert_parallel/nvshmem/symmetric_buffer_lifetime_leases.md`
   when changing recompute, shared slots, FP8 capacity, or PP schedule shape.
+
+Context parallel:
+
+- `dev_notes/moe/context_parallel.md`
+- `OLMo-core/src/olmo_core/train/train_module/transformer/moe_train_module.py`
+- `OLMo-core/src/olmo_core/nn/transformer/model.py`
+- `OLMo-core/src/olmo_core/train/train_module/transformer/pipeline/pipeline_schedule.py`
 
 Rowwise FP8:
 
