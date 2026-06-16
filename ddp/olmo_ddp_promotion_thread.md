@@ -70,6 +70,12 @@ Legacy Transformer DDP backend disable commit:
 67be6fd38 Disable legacy Transformer DDP backend
 ```
 
+DDP config and optimizer naming commit:
+
+```text
+e8b185678 Promote DDP config and optimizer names
+```
+
 ## Critical Decisions
 
 ### 2026-06-16: Start With Additive Promotion
@@ -167,6 +173,22 @@ Rationale:
   and `OLMoDDPTrainModule`, not by reviving the legacy generic Transformer DDP
   backend.
 
+### 2026-06-16: Promote Config And Optimizer Names Too
+
+Decision: make `OLMoDDPModelConfig`, `OLMoDDPOptimizerConfig`, and
+`OLMoDDPOptimizer` the canonical public names. Keep
+`MoEFusedV2TransformerConfig`, `MoEFusedV2OptimizerConfig`, and
+`MoEFusedV2Optimizer` as compatibility aliases.
+
+Rationale:
+
+- The DDP stack is still intentionally MoE-centered; MoE is the main workload
+  and the optimizer remains built around expert-aware state layout.
+- Public names should describe the owning training stack, not make DDP look
+  like a child of MoE.
+- Alias identity preserves old imports and old serialized `_CLASS_` config
+  paths, while new serialization records the promoted DDP names.
+
 ## Progress Log
 
 ### 2026-06-16
@@ -194,6 +216,13 @@ Completed:
 - Updated the pipeline FLOP test to use FSDP instead of the disabled generic DDP
   path.
 - Added regression coverage for both disabled legacy DDP entry points.
+- Promoted the remaining config and optimizer surfaces:
+  `OLMoDDPModelConfig`, `OLMoDDPOptimizerConfig`, and `OLMoDDPOptimizer`.
+- Kept old MoE V2 model-config and optimizer names as aliases.
+- Updated Qwen and GPT-OSS MoE config builders to return the DDP-named model
+  config.
+- Extended promotion tests to cover alias identity and old/new `_CLASS_`
+  round-tripping.
 
 Verification:
 
@@ -201,6 +230,7 @@ Verification:
 python -m compileall -q <touched files>
 pytest -q src/test/nn/moe/v2_ddp_promotion_test.py
 pytest -q src/test/nn/transformer/model_test.py::test_transformer_apply_ddp_is_disabled src/test/train/train_module/transformer/config_test.py::test_transformer_train_module_rejects_legacy_ddp src/test/train/train_module/transformer/config_test.py::test_pp_num_flops_per_token src/test/nn/moe/v2_ddp_promotion_test.py
+pytest -q src/test/nn/moe/v2_ddp_promotion_test.py src/test/nn/moe/v2_tbo_test.py src/test/train/train_module/transformer/config_test.py::test_transformer_train_module_rejects_legacy_ddp
 git diff --check
 ```
 
@@ -215,8 +245,8 @@ patch.
   DDP names where that does not obscure MoE-specific behavior.
 - Design a future dense DDP model as an `OLMoDDPModel`-family model, not as the
   existing FSDP-oriented `Transformer`.
-- Decide whether the immediate dense path uses the existing generic optimizer
-  or the MoE fused optimizer stack.
+- Decide how a future no-EP/dense DDP mode should use the now-canonical
+  `OLMoDDPOptimizer` without weakening the expert-aware optimizer path.
 
 ### Medium Term
 
@@ -224,8 +254,8 @@ patch.
   topology object.
 - Teach the train module to consume explicit parameter families:
   `dense`, `expert`, and future FP8 logical expert stores.
-- Separate MoE-only post-batch, FP8 cache, and metric hooks from generic DDP
-  train-module lifecycle.
+- Separate MoE-only post-batch, FP8 cache, and metric hooks only where they
+  block non-MoE DDP-stack models.
 - Clarify direct checkpoint behavior for dense/no-EP DDP training.
 
 ## Related Notes
