@@ -533,6 +533,101 @@ PY
 git diff --check
 ```
 
+June 12 model-family script update:
+
+- Updated the Qwen 3 / Qwen 3.5-3.6 train recipe
+  `src/scripts/train/Qwen3-moe-dev-260612.py` to use
+  `OLMoDDPTrainModuleConfig` and `OLMoDDPOptimizerConfig`.
+- `src/scripts/train/Qwen3-30B-A3B-dev-260614.py` remains a thin wrapper around
+  the shared Qwen recipe and inherits that fix.
+- Updated `src/scripts/train/GPT-OSS-20B-dev-260614.py` to use
+  `OLMoDDPTrainModuleConfig` and `OLMoDDPOptimizerConfig`.
+- Qwen and GPT-OSS conversion scripts needed no code changes: their builders
+  already return `OLMoDDPModelConfig` and use `OLMoDDPTransformerBlockConfig`.
+- Nemotron conversion still round-trips as generic `TransformerConfig` because
+  the hybrid `NemotronBlock` layout is not yet an `OLMoDDPTransformerBlock`
+  topology.
+- Updated `src/scripts/train/Nemotron3-nano-moe-dev-260613.py` so it no longer
+  defaults into the disabled legacy Transformer DDP backend. The script now
+  defaults to `NEMOTRON_DATA_PARALLEL=none`, accepts `fsdp`/`hsdp` for the
+  generic Transformer stack, and raises a clear error for `ddp` until Nemotron
+  has a DDP-native block/topology adapter.
+- Fixed a generic `TransformerTrainModule` `dp_config=None` guard exposed by the
+  Nemotron single-rank smoke under `torchrun --nproc-per-node=1`.
+
+Verification:
+
+```text
+python -m compileall -q \
+  src/scripts/train/Qwen3-moe-dev-260612.py \
+  src/scripts/train/Qwen3-30B-A3B-dev-260614.py \
+  src/scripts/train/GPT-OSS-20B-dev-260614.py \
+  src/scripts/train/Nemotron3-nano-moe-dev-260613.py \
+  src/scripts/convert_qwen3_moe_hf_to_olmo.py \
+  src/scripts/convert_qwen3_30b_a3b_hf_to_olmo.py \
+  src/scripts/convert_gpt_oss_20b_hf_to_olmo.py \
+  src/scripts/convert_nemotron3_nano_hf_to_olmo.py
+
+python - <<'PY'
+# Config probe: Qwen/GPT builders produce OLMoDDPModelConfig and their recipes
+# produce OLMoDDPTrainModuleConfig + OLMoDDPOptimizerConfig.
+PY
+
+HF_HUB_DISABLE_PROGRESS_BARS=1 python scripts/convert_qwen3_30b_a3b_hf_to_olmo.py \
+  --output-path /tmp/qwen3-30b-ddp-refactor-dry \
+  --attention-backend torch \
+  --max-layers 1 \
+  --dry-run
+HF_HUB_DISABLE_PROGRESS_BARS=1 python scripts/convert_qwen3_moe_hf_to_olmo.py \
+  --hf-model Qwen/Qwen3.6-35B-A3B \
+  --output-path /tmp/qwen36-ddp-refactor-dry \
+  --attention-backend torch \
+  --max-layers 1 \
+  --dry-run
+HF_HUB_DISABLE_PROGRESS_BARS=1 python scripts/convert_gpt_oss_20b_hf_to_olmo.py \
+  --output-path /tmp/gpt-oss-ddp-refactor-dry \
+  --attention-backend torch \
+  --max-layers 1 \
+  --dry-run
+HF_HUB_DISABLE_PROGRESS_BARS=1 python scripts/convert_nemotron3_nano_hf_to_olmo.py \
+  --output-path /tmp/nemotron-ddp-refactor-dry \
+  --attention-backend torch \
+  --dry-run
+
+QWEN_* tiny debug dry_run succeeded.
+GPT_OSS_* tiny debug dry_run succeeded.
+NEMOTRON_* tiny debug dry_run succeeded with NEMOTRON_DATA_PARALLEL=none.
+
+CUDA_VISIBLE_DEVICES=0 ... torchrun --standalone --nproc-per-node=1 \
+  scripts/train/Qwen3-moe-dev-260612.py train qwen-ddp-refactor-step2 ai2/jupiter \
+  --trainer.callbacks.checkpointer.enabled=false \
+  --trainer.callbacks.wandb.enabled=false \
+  --trainer.metrics_collect_interval=1
+
+CUDA_VISIBLE_DEVICES=0 ... torchrun --standalone --nproc-per-node=1 \
+  scripts/train/GPT-OSS-20B-dev-260614.py train gpt-oss-ddp-refactor-step ai2/jupiter \
+  --trainer.callbacks.checkpointer.enabled=false \
+  --trainer.callbacks.wandb.enabled=false \
+  --trainer.metrics_collect_interval=1
+
+CUDA_VISIBLE_DEVICES=0 ... NEMOTRON_DATA_PARALLEL=none \
+  torchrun --standalone --nproc-per-node=1 \
+  scripts/train/Nemotron3-nano-moe-dev-260613.py train nemotron-refactor-step2 ai2/jupiter \
+  --trainer.callbacks.checkpointer.enabled=false \
+  --trainer.callbacks.wandb.enabled=false \
+  --trainer.metrics_collect_interval=1
+
+git diff --check
+```
+
+Result:
+
+- Qwen one-step DDP smoke passed with `train/CE loss=11.55`,
+  `optim/step skipped=0.0`.
+- GPT-OSS one-step DDP smoke passed with `train/CE loss=11.57`,
+  `optim/step skipped=0.0`.
+- Nemotron one-step single-rank generic smoke passed with `train/CE loss=11.55`.
+
 ## Open Work
 
 ### Short Term
