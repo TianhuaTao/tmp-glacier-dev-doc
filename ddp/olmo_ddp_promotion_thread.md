@@ -88,6 +88,12 @@ DDP transformer-block naming and file ownership commit:
 1f1fb94ee Promote DDP transformer block names
 ```
 
+DDP model file ownership commit:
+
+```text
+e71c47944 Move DDP model implementation to DDP package
+```
+
 ## Critical Decisions
 
 ### 2026-06-16: Start With Additive Promotion
@@ -235,6 +241,40 @@ Rationale:
 - Nemotron keeps `NemotronBlock` because its residual topology is not the
   two-slot transformer-block topology.
 
+### 2026-06-16: DDP Package Owns The Model Implementation
+
+Decision: move the full `OLMoDDPModel` implementation into
+`olmo_core.nn.ddp.model`. Keep `olmo_core.nn.moe.v2.model` as a small
+compatibility shim that imports `OLMoDDPModel` and aliases
+`MoEFusedV2Transformer`.
+
+Rationale:
+
+- The DDP stack now owns the model, block, train module, config, and optimizer
+  names.
+- The old MoE V2 module path remains loadable for existing scripts and config
+  references.
+- This keeps implementation ownership consistent before the model stops
+  depending on compatibility with the FSDP-oriented `Transformer` shell.
+
+### 2026-06-16: Dense First Layer In DDP Launch Scripts
+
+Decision: existing launch scripts that use a dense first layer can continue to
+use a dense `TransformerBlock` override during the transition. The target DDP
+shape is for that first layer to be represented by `OLMoDDPTransformerBlock`
+configured with dense feed-forward mode and no routed/shared experts.
+
+Rationale:
+
+- The current launch script pattern, for example
+  `src/scripts/train/OLMoE3-dev-260614-s001.py`, uses layer 0 as dense to avoid
+  early load-balancing instability.
+- Today this works because `OLMoDDPModel` still inherits the old transformer
+  construction path and has runtime checks that skip non-MoE blocks.
+- Long term, relying on the FSDP-oriented dense `TransformerBlock` inside the
+  DDP model is stack mixing. Making `OLMoDDPTransformerBlock` dense-capable is
+  the cleaner step-3 follow-up.
+
 ## Progress Log
 
 ### 2026-06-16
@@ -287,6 +327,12 @@ Completed:
   use the canonical block names.
 - Added promotion-test coverage for DDP block import surfaces and old/new block
   config `_CLASS_` paths.
+- Moved the model implementation to `olmo_core.nn.ddp.model`.
+- Reduced `olmo_core.nn.moe.v2.model` to a compatibility shim.
+- Updated `olmo_core.nn.ddp` to export `OLMoDDPModel` from the canonical model
+  module.
+- Added promotion-test coverage for the canonical model module path.
+- Updated the rowwise TBO test to import the model from the DDP module path.
 
 Verification:
 
@@ -301,6 +347,15 @@ pytest -q src/test/nn/moe/v2_ddp_promotion_test.py src/test/nn/moe/v2/ep_no_sync
 pytest -q src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_cp_dp_mesh_groups_cpu src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_block_apply_cp_cpu
 OLMO_USE_OWN_SYMM_MEM=0 pytest -q src/test/nn/moe/v2_block_no_sync_test.py::test_v2_ep_no_sync_hard_fail_setup
 OLMO_USE_OWN_SYMM_MEM=0 pytest -q src/test/nn/moe/v2_tbo_test.py
+python - <<'PY'
+from olmo_core.nn.ddp import OLMoDDPModel
+from olmo_core.nn.ddp.model import OLMoDDPModel as Direct
+from olmo_core.nn.moe.v2.model import MoEFusedV2Transformer, OLMoDDPModel as Old
+assert OLMoDDPModel is Direct is Old is MoEFusedV2Transformer
+print(OLMoDDPModel.__module__)
+PY
+pytest -q src/test/nn/moe/v2_ddp_promotion_test.py
+pytest -q src/test/nn/moe/v2/ep_no_sync_tbo_rowwise_test.py
 git diff --check
 ```
 
@@ -325,8 +380,11 @@ Follow-up correction:
 
 - Move remaining train-module internals, messages, and casts from MoE names to
   DDP names where that does not obscure MoE-specific behavior.
-- Design a future dense DDP model as an `OLMoDDPModel`-family model, not as the
-  existing FSDP-oriented `Transformer`.
+- Generalize `OLMoDDPTransformerBlock` so layer 0 and future dense DDP models
+  can use the same DDP block class with a dense feed-forward path.
+- Continue reducing `OLMoDDPModel`'s dependency on the FSDP-oriented
+  `Transformer` implementation where the shared construction path stops being
+  clean.
 - Decide how a future no-EP/dense DDP mode should use the now-canonical
   `OLMoDDPOptimizer` without weakening the expert-aware optimizer path.
 
