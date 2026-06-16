@@ -478,6 +478,61 @@ Follow-up correction:
   OLMo symmetric-memory group is registered. The rowwise test helper now sets
   `ep_no_sync_use_rowwise_all_to_all=True` before `apply_ep()`.
 
+Launch script DDP wiring update:
+
+- Updated `src/scripts/train/OLMoE3-dev-260614-s001.py` to use the promoted
+  public DDP names:
+  `OLMoDDPModelConfig`, `OLMoDDPTrainModuleConfig`, and
+  `OLMoDDPOptimizerConfig`.
+- Switched the script's shared/routed expert and router config imports away
+  from the old `olmo_core.nn.moe.v2.block` compatibility module.
+- Kept the layer-0 dense workaround in the agreed DDP-native shape:
+  `OLMoDDPTransformerBlockConfig` with no routed experts and one shared expert.
+- Made the script importable without requiring `sys.argv[1]`, so config probes
+  and tooling can load it without faking a launch command.
+
+Verification:
+
+```text
+python -m compileall -q src/scripts/train/OLMoE3-dev-260614-s001.py
+python - <<'PY'
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+
+from olmo_core.nn.ddp.block import OLMoDDPTransformerBlockConfig
+from olmo_core.nn.transformer import OLMoDDPModelConfig
+from olmo_core.optim import OLMoDDPOptimizerConfig
+from olmo_core.train.train_module import OLMoDDPTrainModuleConfig
+
+path = Path('src/scripts/train/OLMoE3-dev-260614-s001.py')
+spec = importlib.util.spec_from_file_location('olmoe3_dev_260614_s001', path)
+mod = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+spec.loader.exec_module(mod)
+
+class Tokenizer:
+    def padded_vocab_size(self):
+        return 1024
+
+common = SimpleNamespace(tokenizer=Tokenizer(), max_sequence_length=mod.SEQUENCE_LENGTH)
+model_cfg = mod.build_model_config(common)
+assert isinstance(model_cfg, OLMoDDPModelConfig)
+assert isinstance(model_cfg.block, OLMoDDPTransformerBlockConfig)
+block0 = model_cfg.block_overrides[0]
+assert isinstance(block0, OLMoDDPTransformerBlockConfig)
+assert block0.routed_experts is None
+assert block0.routed_experts_router is None
+assert block0.shared_experts is not None
+assert block0.shared_experts.num_experts == 1
+train_cfg = mod.build_train_module_config(common)
+assert isinstance(train_cfg, OLMoDDPTrainModuleConfig)
+assert isinstance(train_cfg.optim, OLMoDDPOptimizerConfig)
+print(type(model_cfg).__name__, type(block0).__name__, type(train_cfg).__name__, type(train_cfg.optim).__name__)
+PY
+git diff --check
+```
+
 ## Open Work
 
 ### Short Term
