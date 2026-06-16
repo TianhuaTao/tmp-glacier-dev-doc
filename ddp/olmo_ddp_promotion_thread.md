@@ -1,0 +1,236 @@
+# OLMo DDP Promotion Thread
+
+Date started: 2026-06-16
+
+Status: Active implementation thread
+
+## Purpose
+
+Track the promotion of the MoE V2 DDP training stack into a broader OLMo DDP
+stack:
+
+```text
+MoEFusedV2Transformer      -> OLMoDDPModel
+MoEV2TransformerTrainModule -> OLMoDDPTrainModule
+```
+
+The goal is to let the DDP+EP+PP+CP stack become usable for DDP-stack models,
+including future dense DDP models, without making the FSDP-oriented
+`Transformer` model the DDP train-module input.
+
+## Current Branches And Commits
+
+Code repo: `/workspace/OLMo-core`
+
+Working branch:
+
+```text
+tianhua/ddp-promotion
+```
+
+Baseline checkpoint before promotion:
+
+```text
+908da10bd Add OLMoE dev training scripts
+```
+
+First promotion commit:
+
+```text
+e9791b326 Promote MoE V2 DDP entry points
+```
+
+DDP model import-surface commit:
+
+```text
+1d62ed27e Add DDP model import surface
+```
+
+Dense model-side DDP contract commit:
+
+```text
+506915fd6 Add dense Transformer DDP apply hook
+```
+
+Corrective revert:
+
+```text
+88bc6d18b Revert "Add dense Transformer DDP apply hook"
+```
+
+Canonical DDP ownership commit:
+
+```text
+75383638f Make DDP train module canonical
+```
+
+Legacy Transformer DDP backend disable commit:
+
+```text
+67be6fd38 Disable legacy Transformer DDP backend
+```
+
+## Critical Decisions
+
+### 2026-06-16: Start With Additive Promotion
+
+Decision: add `OLMoDDPModel`, `OLMoDDPTrainModule`, and
+`OLMoDDPTrainModuleConfig` as promoted public names while keeping the old MoE V2
+names importable.
+
+Rationale:
+
+- Existing train scripts and serialized config `_CLASS_` values rely on the
+  old names.
+- The MoE V2 implementation still contains MoE-specific assumptions, so a
+  hard rename would overstate the current generality.
+- New code can start depending on DDP-named entry points immediately.
+
+### 2026-06-16: Old Config Builds New Train Module
+
+Decision: `MoEV2TransformerTrainModuleConfig.build()` now returns
+`OLMoDDPTrainModule`.
+
+Rationale:
+
+- Existing scripts can move onto the promoted runtime without changing config
+  class names.
+- Direct use of `MoEV2TransformerTrainModule` is still accepted for
+  compatibility.
+
+### 2026-06-16: Keep FSDP `Transformer` And OLMo DDP Models Separate
+
+Decision: `OLMoDDPTrainModule` should not accept arbitrary dense
+`Transformer` models. DDP training should use a dedicated DDP model base
+surface, currently `OLMoDDPModel`. Future dense DDP models should be DDP-stack
+models, not the existing FSDP-oriented `Transformer` class.
+
+Rationale:
+
+- The current `Transformer` path is primarily the FSDP/FSDP2 stack.
+- Treating FSDP and OLMo-owned DDP as different stacks keeps model contracts
+  explicit.
+- Shared code should happen only where it is necessary and clean, such as
+  small utilities or carefully factored topology helpers.
+
+### 2026-06-16: Add A Non-MoE Import Surface For The Promoted Model
+
+Decision: expose `OLMoDDPModel` through `olmo_core.nn.ddp` and lazy-export it
+from `olmo_core.nn`.
+
+Rationale:
+
+- New callers should not have to import the promoted DDP model from
+  `olmo_core.nn.moe.v2.model`.
+- Keeping this as a bridge avoids moving the implementation before the model is
+  actually generalized beyond MoE.
+- Lazy top-level export avoids making `import olmo_core.nn` eagerly import the
+  MoE V2 stack.
+
+### 2026-06-16: Revert Dense `Transformer.apply_dp`
+
+Decision: revert the dense `Transformer.apply_dp()` hook.
+
+Rationale:
+
+- It incorrectly suggested that the existing dense `Transformer` should become
+  an input to `OLMoDDPTrainModule`.
+- The intended direction is a dedicated DDP model class hierarchy.
+
+### 2026-06-16: Canonical DDP Names, MoE Compatibility Aliases
+
+Decision: make `OLMoDDPModel`, `OLMoDDPTrainModule`, and
+`OLMoDDPTrainModuleConfig` the canonical implementation names. Keep
+`MoEFusedV2Transformer`, `MoEV2TransformerTrainModule`, and
+`MoEV2TransformerTrainModuleConfig` as compatibility aliases.
+
+Rationale:
+
+- The DDP stack should own the implementation relation.
+- Existing scripts and configs can keep importing old MoE V2 names during the
+  migration.
+- This avoids an inheritance hierarchy where DDP appears to be a child of MoE.
+
+### 2026-06-16: Disable Legacy DDP On The FSDP-Oriented Transformer Stack
+
+Decision: selecting `DataParallelType.ddp` through `TransformerTrainModule`
+now raises an `OLMoConfigurationError`. Direct calls to `Transformer.apply_ddp()`
+also raise the same kind of configuration error.
+
+Rationale:
+
+- The old path used the FSDP-oriented `Transformer` with composable DDP
+  `replicate()`.
+- Keeping it available would blur the intended split between the FSDP
+  `TransformerTrainModule` stack and the OLMo-owned DDP stack.
+- Dense DDP work should happen through a dedicated `OLMoDDPModel`-family model
+  and `OLMoDDPTrainModule`, not by reviving the legacy generic Transformer DDP
+  backend.
+
+## Progress Log
+
+### 2026-06-16
+
+Completed:
+
+- Created branch `tianhua/ddp-promotion`.
+- Added `OLMoDDPModel` as the promoted model entry point.
+- Added `OLMoDDPTrainModule` as the promoted train-module entry point.
+- Added `OLMoDDPTrainModuleConfig`.
+- Added `transformer/ddp_train_module.py` bridge import path.
+- Updated core exports and runtime checks to prefer the new train-module name
+  while preserving old-name compatibility.
+- Added `src/test/nn/moe/v2_ddp_promotion_test.py`.
+- Added `olmo_core.nn.ddp` as the DDP-named model import bridge.
+- Updated `MoEFusedV2TransformerConfig.build()` to import `OLMoDDPModel` via
+  the DDP bridge.
+- Extended the promotion test to cover `olmo_core.nn.ddp` and lazy
+  `olmo_core.nn` imports.
+- Reverted dense `Transformer.apply_dp()`.
+- Swapped DDP/MoE implementation relationships so DDP names are canonical and
+  MoE names are aliases.
+- Disabled the legacy `TransformerTrainModule` DDP backend and the direct
+  `Transformer.apply_ddp()` side door.
+- Updated the pipeline FLOP test to use FSDP instead of the disabled generic DDP
+  path.
+- Added regression coverage for both disabled legacy DDP entry points.
+
+Verification:
+
+```text
+python -m compileall -q <touched files>
+pytest -q src/test/nn/moe/v2_ddp_promotion_test.py
+pytest -q src/test/nn/transformer/model_test.py::test_transformer_apply_ddp_is_disabled src/test/train/train_module/transformer/config_test.py::test_transformer_train_module_rejects_legacy_ddp src/test/train/train_module/transformer/config_test.py::test_pp_num_flops_per_token src/test/nn/moe/v2_ddp_promotion_test.py
+git diff --check
+```
+
+Result: all passed. Pytest emitted CUDA environment warnings unrelated to the
+patch.
+
+## Open Work
+
+### Short Term
+
+- Move remaining train-module internals, messages, and casts from MoE names to
+  DDP names where that does not obscure MoE-specific behavior.
+- Design a future dense DDP model as an `OLMoDDPModel`-family model, not as the
+  existing FSDP-oriented `Transformer`.
+- Decide whether the immediate dense path uses the existing generic optimizer
+  or the MoE fused optimizer stack.
+
+### Medium Term
+
+- Extract the private MoE V2 mesh/process-group construction into a shared DDP
+  topology object.
+- Teach the train module to consume explicit parameter families:
+  `dense`, `expert`, and future FP8 logical expert stores.
+- Separate MoE-only post-batch, FP8 cache, and metric hooks from generic DDP
+  train-module lifecycle.
+- Clarify direct checkpoint behavior for dense/no-EP DDP training.
+
+## Related Notes
+
+- `dev_notes/ddp/multigroup_ddp_backend.md`
+- `dev_notes/moe/train_module_orchestration.md`
+- `dev_notes/moe/ddp_model_topology_and_slots_design.md`
+- `dev_notes/optimizer/moe_fused_v2_optimizer_state_layout.md`

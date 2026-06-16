@@ -78,6 +78,7 @@ Folder: `ddp/`
 
 | Topic | Status | Read when |
 | --- | --- | --- |
+| [OLMo DDP promotion thread](ddp/olmo_ddp_promotion_thread.md) | Active implementation thread | Tracking progress, decisions, branch commits, and next steps while promoting the MoE V2 DDP stack to `OLMoDDPModel` and `OLMoDDPTrainModule`. |
 | [MoE multi-group DDP backend](ddp/multigroup_ddp_backend.md) | Current reference | Understanding why MoE V2 uses OLMo-owned DDP instead of FSDP, stock DDP, or `replicate()`, and how grad buffers, FP8, PP, EP groups, and the optimizer fit together. |
 
 ## Optimizer
