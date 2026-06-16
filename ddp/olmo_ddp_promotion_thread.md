@@ -307,15 +307,17 @@ git diff --check
 Result: targeted promotion, TBO, rowwise TBO, and CPU context-parallel checks
 passed. Pytest emitted CUDA environment warnings unrelated to the patch.
 
-Known verification limitations on the B300/CUDA 13 host:
+Follow-up correction:
 
-- `src/test/nn/moe/v2/restore_unpermute_fused_test.py` failed because
-  TransformerEngine `tex` was `None`, so `tex.moe_unpermute_fwd` was
-  unavailable.
-- Full `src/test/nn/moe/v2_block_no_sync_test.py` had rowwise symmetric-memory
-  registration failures (`OLMo rowwise dispatch requires registered OLMo
-  symmetric-memory group 0`). The rename-sensitive private-import case passed
-  after targeting `olmo_core.nn.ddp.block`.
+- `src/test/nn/moe/v2/restore_unpermute_fused_test.py` originally failed
+  because `olmo_core.nn.moe.utils` imported `transformer_engine_torch` before
+  importing top-level `transformer_engine`. In this wheel layout the top-level
+  package initializes the loader for the `wheel_lib` extension. Import order was
+  fixed and the full restore-unpermute fused suite now passes.
+- The rowwise symmetric-memory registration failure was a test ordering issue:
+  rowwise mode was toggled after `apply_ep()`, but `apply_ep()` is where the
+  OLMo symmetric-memory group is registered. The rowwise test helper now sets
+  `ep_no_sync_use_rowwise_all_to_all=True` before `apply_ep()`.
 
 ## Open Work
 
