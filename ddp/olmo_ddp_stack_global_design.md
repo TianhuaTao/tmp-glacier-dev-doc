@@ -73,17 +73,25 @@ The important split is model-level ownership versus block topology:
 ## Block Topology
 
 `OLMoDDPTransformerBlock` is the canonical transformer-style DDP block. The
-target shape is one class that can represent dense or MoE feed-forward behavior:
+target shape is one class that can represent shared-only dense or routed MoE
+feed-forward behavior:
 
 ```text
 slot 1: norm -> sequence mixer -> residual
-slot 2: norm -> dense feed-forward or MoE feed-forward -> residual
+slot 2: norm -> shared-only MLP or routed/shared MoE -> residual
 ```
 
-The current implementation is still MoE-heavy and requires at least one of
-`shared_experts` or `routed_experts`. The first refactor should rename the class
-and config while preserving behavior. A later pass can make the dense
-feed-forward path real.
+Dense DDP blocks use the shared-expert family rather than the FSDP stack's
+`FeedForward` module:
+
+```text
+routed_experts = None
+shared_experts = SharedExpertsConfig(num_experts=1, ...)
+shared_experts_router = None
+```
+
+In this shape `OLMoDDPTransformerBlock.is_moe` means "has routed experts".
+Shared-only dense blocks are DDP blocks, but not routed MoE blocks.
 
 ## Topology Manifest Direction
 
@@ -103,13 +111,28 @@ This allows OLMo/Qwen/GPT-OSS to use the transformer block directly while
 Nemotron exposes standalone MoE blocks to the same DDP machinery without
 pretending its outer architecture is transformer-slot based.
 
+Current implementation exposes lightweight topology iterators on `OLMoDDPModel`:
+
+```text
+named_ddp_blocks()       all OLMo DDP transformer blocks
+named_routed_blocks()    DDP blocks with routed experts
+named_shared_blocks()    DDP blocks with shared experts
+named_ep_no_sync_blocks() routed blocks using EP no-sync
+named_fp8_blocks()       blocks exposing model-level FP8 stores
+```
+
+Model internals use these helpers for metrics, EP setup, FP8 cache/anchor
+handling, post-batch hooks, and no-sync counts. This keeps shared-only dense
+blocks visible to DDP/FP8 logic while keeping them out of routed EP/router
+logic.
+
 ## Phased Implementation
 
 1. Make DDP model, train-module, config, optimizer, and block names canonical.
 2. Keep old MoE V2 names as aliases.
 3. Move implementation files to DDP-owned modules where it reduces confusion.
 4. Add topology discovery helpers such as train-block and MoE-unit iterators.
-5. Generalize `OLMoDDPTransformerBlock` to support a dense feed-forward path.
+5. Generalize `OLMoDDPTransformerBlock` to support the shared-only dense path.
 6. Move Nemotron onto the DDP model/train-module contract through the topology
    manifest, while preserving `NemotronBlock`.
 

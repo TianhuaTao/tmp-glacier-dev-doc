@@ -100,6 +100,12 @@ Shared-only dense DDP block commit:
 81d65d09c Use shared-only DDP blocks for dense layers
 ```
 
+DDP topology iterator commit:
+
+```text
+8b8a6afee Add DDP model topology iterators
+```
+
 ## Critical Decisions
 
 ### 2026-06-16: Start With Additive Promotion
@@ -386,6 +392,14 @@ Completed:
 - Restored old `olmo_core.nn.moe.v2.block` re-exports for shared/routed expert
   and router configs used by older launch scripts.
 - Added `src/test/nn/moe/v2_shared_only_ddp_block_test.py`.
+- Added `OLMoDDPModel` topology iterators:
+  `named_ddp_blocks`, `named_routed_blocks`, `named_shared_blocks`,
+  `named_ep_no_sync_blocks`, and `named_fp8_blocks`, with unnamed convenience
+  variants.
+- Replaced model-level metrics, EP setup, FP8 cache/anchor hooks, no-sync
+  counts, event purge/install, and post-batch loops with those topology views.
+- Added test coverage showing shared-only layer 0 is a DDP/shared block while
+  layer 1 is the routed/EP no-sync block.
 
 Verification:
 
@@ -412,6 +426,9 @@ pytest -q src/test/nn/moe/v2/ep_no_sync_tbo_rowwise_test.py
 pytest -q src/test/nn/moe/v2_shared_only_ddp_block_test.py src/test/nn/moe/v2_ddp_promotion_test.py
 pytest -q src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_cp_dp_mesh_groups_cpu src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_block_apply_cp_cpu
 OLMO_USE_OWN_SYMM_MEM=0 pytest -q src/test/nn/moe/v2_tbo_test.py
+python -m compileall -q src/olmo_core/nn/ddp/model.py src/test/nn/moe/v2_shared_only_ddp_block_test.py
+pytest -q src/test/nn/moe/v2_shared_only_ddp_block_test.py src/test/nn/moe/v2_ddp_promotion_test.py
+pytest -q src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_cp_dp_mesh_groups_cpu src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_block_apply_cp_cpu
 python - <<'PY'
 import importlib.util
 import sys
