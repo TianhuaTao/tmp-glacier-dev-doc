@@ -76,6 +76,12 @@ DDP config and optimizer naming commit:
 e8b185678 Promote DDP config and optimizer names
 ```
 
+Train-module file ownership commit:
+
+```text
+cc9a3e35d Move DDP train module implementation to canonical file
+```
+
 ## Critical Decisions
 
 ### 2026-06-16: Start With Additive Promotion
@@ -189,6 +195,21 @@ Rationale:
 - Alias identity preserves old imports and old serialized `_CLASS_` config
   paths, while new serialization records the promoted DDP names.
 
+### 2026-06-16: DDP File Owns The Train-Module Implementation
+
+Decision: move the full `OLMoDDPTrainModule` implementation into
+`transformer/ddp_train_module.py`. Keep `transformer/moe_train_module.py` as a
+small compatibility shim that imports `OLMoDDPTrainModule` and aliases
+`MoEV2TransformerTrainModule`.
+
+Rationale:
+
+- The implementation file should match the canonical stack ownership.
+- The old module path is still valuable for existing scripts and tests that
+  import `MoEV2TransformerTrainModule` directly.
+- The shim avoids duplicated implementations while keeping old import paths
+  working.
+
 ## Progress Log
 
 ### 2026-06-16
@@ -223,6 +244,11 @@ Completed:
   config.
 - Extended promotion tests to cover alias identity and old/new `_CLASS_`
   round-tripping.
+- Moved the train-module implementation from `moe_train_module.py` to
+  `ddp_train_module.py`.
+- Reduced `moe_train_module.py` to a compatibility shim.
+- Updated DDP train-module error/NVTX labels to use `OLMoDDPTrainModule`.
+- Added test coverage for the old `moe_train_module` import path.
 
 Verification:
 
@@ -231,6 +257,8 @@ python -m compileall -q <touched files>
 pytest -q src/test/nn/moe/v2_ddp_promotion_test.py
 pytest -q src/test/nn/transformer/model_test.py::test_transformer_apply_ddp_is_disabled src/test/train/train_module/transformer/config_test.py::test_transformer_train_module_rejects_legacy_ddp src/test/train/train_module/transformer/config_test.py::test_pp_num_flops_per_token src/test/nn/moe/v2_ddp_promotion_test.py
 pytest -q src/test/nn/moe/v2_ddp_promotion_test.py src/test/nn/moe/v2_tbo_test.py src/test/train/train_module/transformer/config_test.py::test_transformer_train_module_rejects_legacy_ddp
+pytest -q src/test/nn/moe/v2_ddp_promotion_test.py src/test/train/train_module/transformer/config_test.py::test_transformer_train_module_rejects_legacy_ddp
+pytest -q src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_cp_dp_mesh_groups_cpu
 git diff --check
 ```
 
