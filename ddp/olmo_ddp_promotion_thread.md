@@ -673,6 +673,37 @@ Implementation note:
   converted the parameter to a DTensor. Without that, the generic FSDP path
   failed before checkpoint load with mixed `Tensor`/`DTensor` copy operands.
 
+## June 16 Launch Script Mode Split
+
+Decision: keep two explicit script families for model-family smoke runs.
+
+- `*-converted-260616.py` scripts load converted OLMo-format checkpoints, use
+  the model-family tokenizer, and default to the matching retokenized sample
+  shard. Their vocab size is the converted checkpoint/model tokenizer vocab.
+- `*-random-dolma-260616.py` scripts force random init, clear checkpoint/data
+  path env vars for the family, use `TokenizerConfig.dolma2()`, and fall back to
+  the Dolma data mix. Their vocab size is the Dolma tokenizer vocab.
+
+Implementation note:
+
+- The shared Qwen/GPT-OSS/Nemotron implementation scripts now default to the
+  Dolma tokenizer and only use local numpy paths when `*_DATA_PATHS` or
+  `*_DEFAULT_DATA_PATH` is provided.
+- Torch-backend dry-runs should not fail just because Transformer Engine is
+  installed but its native library cannot be loaded. The TE attention shim now
+  treats `OSError` during `transformer_engine.pytorch` import like an unavailable
+  optional dependency and preserves the original exception if TE attention is
+  explicitly requested.
+
+Verification:
+
+- `python -m py_compile` over the modified attention shim and all new/updated
+  model-family launch scripts.
+- `dry_run` passed for Qwen3-30B, Qwen3.6, GPT-OSS, and Nemotron random-Dolma
+  wrappers.
+- `dry_run` passed for Qwen3-30B, Qwen3.6, GPT-OSS, and Nemotron converted
+  wrappers.
+
 ## Open Work
 
 ### Short Term
