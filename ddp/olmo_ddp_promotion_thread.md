@@ -82,6 +82,12 @@ Train-module file ownership commit:
 cc9a3e35d Move DDP train module implementation to canonical file
 ```
 
+DDP transformer-block naming and file ownership commit:
+
+```text
+1f1fb94ee Promote DDP transformer block names
+```
+
 ## Critical Decisions
 
 ### 2026-06-16: Start With Additive Promotion
@@ -210,6 +216,25 @@ Rationale:
 - The shim avoids duplicated implementations while keeping old import paths
   working.
 
+### 2026-06-16: DDP Package Owns The Transformer-Block Implementation
+
+Decision: move the transformer-style DDP block implementation into
+`olmo_core.nn.ddp.block` and make `OLMoDDPTransformerBlock` plus
+`OLMoDDPTransformerBlockConfig` the canonical class names. Keep
+`olmo_core.nn.moe.v2.block` as a compatibility shim for
+`MoEFusedV2TransformerBlock` and `MoEFusedV2TransformerBlockConfig`.
+
+Rationale:
+
+- The DDP stack should not have its primary block implementation owned by an
+  `nn/moe/v2` module path.
+- OLMo, Qwen, and GPT-OSS MoE builders can use the DDP-named block config while
+  old config `_CLASS_` paths remain loadable.
+- The implementation is still MoE-heavy today; this rename establishes the
+  ownership boundary before the block grows a dense feed-forward path.
+- Nemotron keeps `NemotronBlock` because its residual topology is not the
+  two-slot transformer-block topology.
+
 ## Progress Log
 
 ### 2026-06-16
@@ -249,6 +274,19 @@ Completed:
 - Reduced `moe_train_module.py` to a compatibility shim.
 - Updated DDP train-module error/NVTX labels to use `OLMoDDPTrainModule`.
 - Added test coverage for the old `moe_train_module` import path.
+- Added `ddp/olmo_ddp_stack_global_design.md` to record the current global
+  shape: `OLMoDDPTrainModule`, `OLMoDDPModel`, `OLMoDDPTransformerBlock`, and
+  `NemotronBlock` as the separate hybrid block.
+- Moved the transformer-style block implementation to
+  `olmo_core.nn.ddp.block`.
+- Renamed `MoEFusedV2TransformerBlock` and
+  `MoEFusedV2TransformerBlockConfig` to `OLMoDDPTransformerBlock` and
+  `OLMoDDPTransformerBlockConfig`.
+- Kept the old MoE V2 block names and module path as compatibility aliases.
+- Updated Qwen, GPT-OSS, model/runtime casts, and DDP/MoE helper type hints to
+  use the canonical block names.
+- Added promotion-test coverage for DDP block import surfaces and old/new block
+  config `_CLASS_` paths.
 
 Verification:
 
@@ -259,11 +297,25 @@ pytest -q src/test/nn/transformer/model_test.py::test_transformer_apply_ddp_is_d
 pytest -q src/test/nn/moe/v2_ddp_promotion_test.py src/test/nn/moe/v2_tbo_test.py src/test/train/train_module/transformer/config_test.py::test_transformer_train_module_rejects_legacy_ddp
 pytest -q src/test/nn/moe/v2_ddp_promotion_test.py src/test/train/train_module/transformer/config_test.py::test_transformer_train_module_rejects_legacy_ddp
 pytest -q src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_cp_dp_mesh_groups_cpu
+pytest -q src/test/nn/moe/v2_ddp_promotion_test.py src/test/nn/moe/v2/ep_no_sync_tbo_rowwise_test.py
+pytest -q src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_cp_dp_mesh_groups_cpu src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_block_apply_cp_cpu
+OLMO_USE_OWN_SYMM_MEM=0 pytest -q src/test/nn/moe/v2_block_no_sync_test.py::test_v2_ep_no_sync_hard_fail_setup
+OLMO_USE_OWN_SYMM_MEM=0 pytest -q src/test/nn/moe/v2_tbo_test.py
 git diff --check
 ```
 
-Result: all passed. Pytest emitted CUDA environment warnings unrelated to the
-patch.
+Result: targeted promotion, TBO, rowwise TBO, and CPU context-parallel checks
+passed. Pytest emitted CUDA environment warnings unrelated to the patch.
+
+Known verification limitations on the B300/CUDA 13 host:
+
+- `src/test/nn/moe/v2/restore_unpermute_fused_test.py` failed because
+  TransformerEngine `tex` was `None`, so `tex.moe_unpermute_fwd` was
+  unavailable.
+- Full `src/test/nn/moe/v2_block_no_sync_test.py` had rowwise symmetric-memory
+  registration failures (`OLMo rowwise dispatch requires registered OLMo
+  symmetric-memory group 0`). The rename-sensitive private-import case passed
+  after targeting `olmo_core.nn.ddp.block`.
 
 ## Open Work
 
