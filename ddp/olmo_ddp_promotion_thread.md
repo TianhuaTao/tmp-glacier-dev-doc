@@ -628,6 +628,51 @@ Result:
   `optim/step skipped=0.0`.
 - Nemotron one-step single-rank generic smoke passed with `train/CE loss=11.55`.
 
+## June 16 Full Converted Checkpoint Load Smokes
+
+Goal: delete stale converted checkpoint roots, regenerate full converted
+checkpoints with the current conversion scripts, then load them through the
+current training recipes on tokenizer-matched pretraining shards.
+
+Converted checkpoint roots regenerated:
+
+- `/workspace/checkpoint/qwen3-30b-a3b-olmo`
+- `/workspace/checkpoint/qwen3.6-35b-a3b-olmo`
+- `/workspace/checkpoint/gpt-oss-20b-olmo`
+- `/workspace/checkpoint/nemotron3-nano-30b-a3b-olmo`
+
+Data shards:
+
+- Reused existing Qwen3-30B and GPT-OSS retokenized Dolma shard files under
+  `/workspace/tasks/june12/scratch`.
+- Created matching Qwen3.6 and Nemotron retokenized shards from the same source
+  Dolma shard, using `Qwen/Qwen3.6-35B-A3B` and
+  `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16` tokenizers.
+
+Results:
+
+- Qwen3-30B DDP load smoke passed on 8 GPUs:
+  `train/CE loss=2.157`, `train/PPL=8.644`, `optim/step skipped=0.0`.
+- GPT-OSS DDP synced-EP path loaded but stalled in dry-run after a zero-token
+  all-to-all warning. The rowwise no-sync path passed on 8 GPUs with no token
+  drops, but loss was high for the target calibration band:
+  `train/CE loss=4.701`, `train/PPL=110.0`, `optim/step skipped=0.0`.
+  This is a GPT-specific follow-up: the checkpoint loads and trains, but the
+  loaded-model quality on this shard is not yet the expected low-loss signal.
+- Qwen3.6 DDP load smoke passed on 8 GPUs, including GatedDeltaNet blocks:
+  `train/CE loss=2.713`, `train/PPL=15.08`, `optim/step skipped=0.0`.
+- Nemotron remains on the generic Transformer/FSDP stack, not the DDP-native
+  stack. Its FSDP load smoke passed on 8 GPUs after fixing Mamba `A_log`
+  initialization for DTensor parameters:
+  `train/CE loss=2.798`, `train/PPL=16.41`.
+
+Implementation note:
+
+- `NemotronMamba2Mixer.reset_parameters()` now copies the deterministic
+  `A_log` initialization through `distribute_tensor()` when FSDP has already
+  converted the parameter to a DTensor. Without that, the generic FSDP path
+  failed before checkpoint load with mixed `Tensor`/`DTensor` copy operands.
+
 ## Open Work
 
 ### Short Term
