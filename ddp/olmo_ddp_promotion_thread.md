@@ -94,6 +94,12 @@ DDP model file ownership commit:
 e71c47944 Move DDP model implementation to DDP package
 ```
 
+Shared-only dense DDP block commit:
+
+```text
+81d65d09c Use shared-only DDP blocks for dense layers
+```
+
 ## Critical Decisions
 
 ### 2026-06-16: Start With Additive Promotion
@@ -262,7 +268,7 @@ Rationale:
 Decision: existing launch scripts that use a dense first layer can continue to
 use a dense `TransformerBlock` override during the transition. The target DDP
 shape is for that first layer to be represented by `OLMoDDPTransformerBlock`
-configured with dense feed-forward mode and no routed/shared experts.
+configured as a shared-only block with one shared expert and no routed experts.
 
 Rationale:
 
@@ -272,8 +278,43 @@ Rationale:
 - Today this works because `OLMoDDPModel` still inherits the old transformer
   construction path and has runtime checks that skip non-MoE blocks.
 - Long term, relying on the FSDP-oriented dense `TransformerBlock` inside the
-  DDP model is stack mixing. Making `OLMoDDPTransformerBlock` dense-capable is
-  the cleaner step-3 follow-up.
+  DDP model is stack mixing. Making `OLMoDDPTransformerBlock` use the
+  shared-only dense path is the cleaner follow-up.
+
+### 2026-06-16: Dense DDP Blocks Use Shared Experts
+
+Decision: do not add a separate dense `feed_forward` member to
+`OLMoDDPTransformerBlock` for the DDP stack. A DDP-native dense transformer
+block is represented as a shared-only block:
+
+```text
+routed_experts = None
+shared_experts = SharedExpertsConfig(num_experts=1, ...)
+shared_experts_router = None
+```
+
+In this shape, `is_moe` means "has routed experts", not "has an
+expert-shaped MLP".
+
+Rationale:
+
+- The DDP stack is MoE-first, and shared experts are already the replicated
+  dense MLP path inside that stack.
+- Shared-only dense blocks can reuse existing DDP-stack rowwise FP8, optimizer,
+  initialization, and parameter ownership logic.
+- Adding `feed_forward` would create a second MLP implementation family inside
+  `OLMoDDPTransformerBlock` and make the DDP/FSDP split blurrier.
+- Ignoring checkpoint naming compatibility removes the main reason to preserve
+  the old dense `FeedForward` module shape.
+
+Consequences:
+
+- Layer-0 dense overrides in active DDP launch scripts should become
+  `OLMoDDPTransformerBlockConfig` with one shared expert and no routed experts.
+- EP, router metrics, load-balancing checks, and TBO MoE boundaries should key
+  off routed experts.
+- If future dense DDP variants need more MLP forms, extend the shared-expert
+  family rather than adding the FSDP `FeedForward` path to this block.
 
 ## Progress Log
 
@@ -333,6 +374,18 @@ Completed:
   module.
 - Added promotion-test coverage for the canonical model module path.
 - Updated the rowwise TBO test to import the model from the DDP module path.
+- Made shared-only `OLMoDDPTransformerBlock` the DDP-native dense block shape.
+- Changed `OLMoDDPTransformerBlock.is_moe` to mean "has routed experts".
+- Implemented `combined_forward_shared_only()`.
+- Updated `OLMoDDPModel` FP8 cache/anchor hooks to operate on all DDP blocks,
+  including shared-only blocks.
+- Removed the `TransformerBlock` initialization fallback from `OLMoDDPModel`;
+  non-DDP blocks now raise a configuration error.
+- Updated `src/scripts/train/OLMoE3-dev-260614-s001.py` layer-0 override to use
+  `OLMoDDPTransformerBlockConfig` with `SharedExpertsConfig(num_experts=1)`.
+- Restored old `olmo_core.nn.moe.v2.block` re-exports for shared/routed expert
+  and router configs used by older launch scripts.
+- Added `src/test/nn/moe/v2_shared_only_ddp_block_test.py`.
 
 Verification:
 
@@ -356,6 +409,40 @@ print(OLMoDDPModel.__module__)
 PY
 pytest -q src/test/nn/moe/v2_ddp_promotion_test.py
 pytest -q src/test/nn/moe/v2/ep_no_sync_tbo_rowwise_test.py
+pytest -q src/test/nn/moe/v2_shared_only_ddp_block_test.py src/test/nn/moe/v2_ddp_promotion_test.py
+pytest -q src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_cp_dp_mesh_groups_cpu src/test/nn/moe/v2_context_parallel_test.py::test_moe_v2_block_apply_cp_cpu
+OLMO_USE_OWN_SYMM_MEM=0 pytest -q src/test/nn/moe/v2_tbo_test.py
+python - <<'PY'
+import importlib.util
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from olmo_core.nn.ddp.block import OLMoDDPTransformerBlockConfig
+
+path = Path('src/scripts/train/OLMoE3-dev-260614-s001.py')
+spec = importlib.util.spec_from_file_location('olmoe3_dev_260614_s001', path)
+mod = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+old_argv = sys.argv[:]
+sys.argv = [str(path), 'noop']
+try:
+    spec.loader.exec_module(mod)
+finally:
+    sys.argv = old_argv
+
+class Tokenizer:
+    def padded_vocab_size(self):
+        return 1024
+
+cfg = mod.build_model_config(SimpleNamespace(tokenizer=Tokenizer()))
+block0 = cfg.block_overrides[0]
+assert isinstance(block0, OLMoDDPTransformerBlockConfig)
+assert block0.routed_experts is None
+assert block0.routed_experts_router is None
+assert block0.shared_experts is not None
+assert block0.shared_experts.num_experts == 1
+print(type(block0).__name__, block0.shared_experts.hidden_size)
+PY
 git diff --check
 ```
 
@@ -380,8 +467,6 @@ Follow-up correction:
 
 - Move remaining train-module internals, messages, and casts from MoE names to
   DDP names where that does not obscure MoE-specific behavior.
-- Generalize `OLMoDDPTransformerBlock` so layer 0 and future dense DDP models
-  can use the same DDP block class with a dense feed-forward path.
 - Continue reducing `OLMoDDPModel`'s dependency on the FSDP-oriented
   `Transformer` implementation where the shared construction path stops being
   clean.
