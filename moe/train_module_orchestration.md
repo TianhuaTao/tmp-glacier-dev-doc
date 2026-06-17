@@ -17,6 +17,7 @@ OLMo-core/src/olmo_core/train/train_module/transformer/moe_train_module.py
 Related notes:
 
 - `dev_notes/moe/v2_architecture_overview.md`
+- `dev_notes/moe/ddp_model_topology_and_slots_design.md`
 - `dev_notes/moe/context_parallel.md`
 - `dev_notes/ddp/multigroup_ddp_backend.md`
 - `dev_notes/optimizer/moe_fused_v2_optimizer_state_layout.md`
@@ -67,6 +68,36 @@ The train module currently assumes:
 This boundary matters because `MoEV2TransformerTrainModule` is not a generic
 Transformer train module with MoE bolted on. It is coupled to MoE V2's EP/DDP
 and optimizer contracts.
+
+This assumption fits OLMoE and Qwen 3.5/3.6 MoE because both use
+`MoEFusedV2TransformerBlock`: each architectural layer has a sequence-mixer
+slot followed by a MoE feed-forward slot. It does not naturally fit
+Nemotron-like hybrid stacks, where Mamba, attention, and MoE are separate
+one-operation residual blocks.
+
+The active design direction is to keep this train module's setup lifecycle and
+MultiGroupDDP/optimizer contracts, but have models expose a DDP topology
+manifest:
+
+```text
+train blocks:
+  PP/checkpoint/scheduling units such as blocks.17
+
+MoE units:
+  router + routed experts + shared experts + dispatch capabilities
+
+parameter families:
+  dense params vs expert params and their reduction domains
+```
+
+Under that design, `MoEFusedV2Transformer` remains the current fully supported
+model family. Nemotron-like models can become DDP-stack participants by
+exposing MoE units from their standalone MoE blocks, without requiring every
+block to become a `MoEFusedV2TransformerBlock`.
+
+Read next:
+
+- `dev_notes/moe/ddp_model_topology_and_slots_design.md`
 
 ## Meshes And Groups
 
@@ -345,7 +376,7 @@ Use this split when debugging:
 | System | Owns |
 | --- | --- |
 | Train module | Setup order, meshes, process groups, PP schedule attachment, prewarm calls, train/eval loops, optimizer/checkpoint call order. |
-| Model/block | Forward-path selection, EP application, PP application, FP8 cache refresh implementation, auxiliary metrics. |
+| Model/block | Forward-path selection, EP application, PP application, FP8 cache refresh implementation, auxiliary metrics. Future topology work should expose these through train-block and MoE-unit specs instead of relying only on concrete block classes. |
 | `MultiGroupDistributedDataParallel` | Dense DP x CP and EP-DP gradient reduction, buckets, no-sync, FP8 weight-store grad sync. |
 | `MoEFusedV2Optimizer` | FP32 main params, AdamW/Muon states, grad intake, clipping/skip-step behavior, checkpoint state tensors. |
 | Trainer/checkpointer | Global loop, checkpoint directory layout, trainer state, calling the train-module direct checkpoint hooks. |

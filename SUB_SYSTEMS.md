@@ -18,16 +18,18 @@ detail.
 
 2. **Train Module Orchestration**
 
-   `MoEV2TransformerTrainModule`: model-part construction, setup order, mesh
-   construction, PP split attachment, CP application, EP/DDP application,
-   optimizer creation, dry run, prewarm, training/eval loop integration, and
-   checkpoint hooks.
+   `MoEV2TransformerTrainModule` and future DDP-topology model entry points:
+   model-part construction, setup order, mesh construction, PP split
+   attachment, CP application, EP/DDP application, optimizer creation, dry run,
+   prewarm, training/eval loop integration, and checkpoint hooks.
 
 3. **MoE Model Architecture**
 
-   Transformer/model/block definitions, dense vs MoE layer placement, router,
-   shared experts, routed experts, parameter ownership annotations, and
-   model-level hooks needed by the training runtime.
+   Transformer/model/block definitions, Qwen-like fused transformer MoE blocks,
+   Nemotron-like Mamba/attention/MoE hybrid blocks, dense vs MoE layer
+   placement, router, shared experts, routed experts, parameter ownership
+   annotations, DDP topology manifests, and model-level hooks needed by the
+   training runtime.
 
 4. **Multi-Group DDP Runtime**
 
@@ -49,7 +51,7 @@ detail.
 
 7. **Symmetric Memory Backend And Lifetime Management**
 
-   OLMo-owned symmetric memory vs Torch symmetric memory, NVSHMEM bootstrap 
+   OLMo-owned symmetric memory vs Torch symmetric memory, NVSHMEM bootstrap
    worlds/teams, symmetric buffers, prewarm, lifetime leases, dummy allocation
    padding, and future allocation planning.
 

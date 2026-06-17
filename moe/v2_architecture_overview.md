@@ -40,6 +40,32 @@ train script config
       owns save/load orchestration and persistence
 ```
 
+As of 2026-06-13, Qwen 3.5/3.6 MoE still fits this fused transformer MoE block
+shape. Its first residual slot can be FLA-backed `GatedDeltaNet` linear
+attention or full attention, while its second residual slot is the normal MoE
+feed-forward.
+
+Nemotron 3 Nano MoE does not fit this block shape. It is a hybrid stack of
+one-operation residual blocks:
+
+```text
+Mamba-2 block
+MoE block
+Mamba-2 block
+Attention block
+...
+```
+
+The current Nemotron implementation keeps that outer topology for checkpoint
+and semantic parity, but its MoE block uses the shared MoE V2 internals:
+`MoERouterV2`, `RoutedExperts`, `SharedExperts`, grouped-mm dispatch, and the
+shared permute/unpermute helpers.
+
+Read the active design note before generalizing the DDP stack beyond
+`MoEFusedV2Transformer`:
+
+- `dev_notes/moe/ddp_model_topology_and_slots_design.md`
+
 ## Main Code Pointers
 
 | Layer | Main files |
@@ -47,6 +73,8 @@ train script config
 | Train module | `OLMo-core/src/olmo_core/train/train_module/transformer/moe_train_module.py` |
 | Model | `OLMo-core/src/olmo_core/nn/moe/v2/model.py` |
 | Block | `OLMo-core/src/olmo_core/nn/moe/v2/block.py` |
+| Qwen model support | `OLMo-core/src/olmo_core/nn/moe/v2/qwen.py`, `OLMo-core/src/scripts/train/Qwen3-moe-dev-260612.py`, `OLMo-core/src/scripts/convert_qwen3_moe_hf_to_olmo.py` |
+| Nemotron model support | `OLMo-core/src/olmo_core/nn/moe/v2/nemotron.py`, `OLMo-core/src/scripts/train/Nemotron3-nano-moe-dev-260613.py`, `OLMo-core/src/scripts/convert_nemotron3_nano_hf_to_olmo.py` |
 | Forward implementations | `OLMo-core/src/olmo_core/nn/moe/v2/no_ep.py`, `ep_sync_1d.py`, `ep_no_sync_1d.py`, `ep_no_sync_rowwise.py`, `ep_sync_tbo.py`, `ep_no_sync_tbo_1d.py`, `ep_no_sync_tbo_rowwise.py` |
 | Experts | `OLMo-core/src/olmo_core/nn/moe/v2/routed_experts.py`, `shared_experts.py` |
 | DDP | `OLMo-core/src/olmo_core/nn/parallel/distributed.py` |
@@ -202,6 +230,7 @@ grads.
 Read next:
 
 - `dev_notes/ddp/multigroup_ddp_backend.md`
+- `dev_notes/moe/ddp_model_topology_and_slots_design.md`
 
 ## Optimizer Ownership
 
@@ -250,6 +279,7 @@ Read next:
 
 - `dev_notes/fp8/rowwise_ep/ep_no_tbo_assessment.md`
 - `dev_notes/fp8/rowwise_ep/fused_autograd.md`
+- `dev_notes/fp8/rowwise_ep/unwritten_capacity_rows.md`
 - `dev_notes/fp8/moe_expert_params_fp8_only_plan.md`
 
 ## Checkpointing

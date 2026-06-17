@@ -40,11 +40,12 @@ Read this spine:
 
 1. `dev_notes/moe/v2_architecture_overview.md`
 2. `dev_notes/moe/train_module_orchestration.md`
-3. `dev_notes/moe/supported_modes.md`
-4. `dev_notes/expert_parallel/forward_paths/moe_block_forward_paths.md`
-5. `dev_notes/ddp/multigroup_ddp_backend.md`
-6. `dev_notes/optimizer/moe_fused_v2_optimizer_state_layout.md`
-7. `dev_notes/checkpointing/moe_fp8_save_memory_and_topology_portability.md`
+3. `dev_notes/moe/ddp_model_topology_and_slots_design.md`
+4. `dev_notes/moe/supported_modes.md`
+5. `dev_notes/expert_parallel/forward_paths/moe_block_forward_paths.md`
+6. `dev_notes/ddp/multigroup_ddp_backend.md`
+7. `dev_notes/optimizer/moe_fused_v2_optimizer_state_layout.md`
+8. `dev_notes/checkpointing/moe_fp8_save_memory_and_topology_portability.md`
 
 Then branch by symptom.
 
@@ -84,11 +85,18 @@ Context parallel:
 - `OLMo-core/src/olmo_core/nn/transformer/model.py`
 - `OLMo-core/src/olmo_core/train/train_module/transformer/pipeline/pipeline_schedule.py`
 
+Model topology beyond OLMoE/Qwen fused transformer MoE blocks:
+
+- `dev_notes/moe/ddp_model_topology_and_slots_design.md`
+- `OLMo-core/src/olmo_core/nn/moe/v2/qwen.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/nemotron.py`
+
 Rowwise FP8:
 
 - `dev_notes/fp8/mxfp8_linear_attention_projections.md`
 - `dev_notes/fp8/rowwise_ep/ep_no_tbo_assessment.md`
 - `dev_notes/fp8/rowwise_ep/fused_autograd.md`
+- `dev_notes/fp8/rowwise_ep/unwritten_capacity_rows.md`
 - `dev_notes/fp8/moe_expert_params_fp8_only_plan.md`
 - `dev_notes/fp8/kernels/two_chunk_mxfp8_quantization.md`
 

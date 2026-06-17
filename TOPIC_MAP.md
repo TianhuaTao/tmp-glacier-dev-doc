@@ -1,6 +1,6 @@
 # Dev Notes Topic Map
 
-Last updated: 2026-06-10
+Last updated: 2026-06-16
 
 This map is the catalog for `/workspace/dev_notes`. If you are debugging MoE V2
 for the first time, start with `START_HERE.md`, then use this map as the index.
@@ -46,6 +46,7 @@ Folder: `moe/`
 | --- | --- | --- |
 | [MoE V2 architecture overview](moe/v2_architecture_overview.md) | Current reference | Starting from scratch or trying to see how the MoE model, train module, EP/DDP, optimizer, FP8, checkpointing, and PP notes fit together. |
 | [MoE V2 train module orchestration](moe/train_module_orchestration.md) | Current reference | Understanding what `MoEV2TransformerTrainModule` owns: mesh construction, setup order, PP schedule attachment, prewarm, train/eval loops, optimizer calls, and checkpoint hooks. |
+| [DDP model topology and residual slots](moe/ddp_model_topology_and_slots_design.md) | Active design | Designing how OLMoE/Qwen fused transformer MoE models and Nemotron-like Mamba/attention/MoE hybrid models can share the MultiGroupDDP MoE stack without changing the global PP/checkpoint block unit. |
 | [MoE V2 context parallelism](moe/context_parallel.md) | Current reference | Understanding CP mesh folding, DP x CP dense sync, shared EP workers, PP input sharding, support status, tests, and the testrun CP wrapper. |
 | [MoE V2 supported-mode snapshot](moe/supported_modes.md) | Snapshot | Quickly identifying whether a BF16/FP8, rowwise/non-rowwise, TBO/no-TBO, PP/no-PP, OLMo/Torch symmetric-memory combination is current, legacy, controlled, or fails closed. |
 
@@ -67,6 +68,7 @@ Folder: `fp8/`
 | [MXFP8 linear attention projections](fp8/mxfp8_linear_attention_projections.md) | Current reference / active tuning | Understanding `MXFP8Linear`, optimizer-owned FP8 weight stores, fused attention projection caches, and full MXFP8 backward math. |
 | [Rowwise EP FP8 no-TBO assessment](fp8/rowwise_ep/ep_no_tbo_assessment.md) | Current assessment | Deciding whether the current rowwise FP8 EP path is ready for controlled runs. |
 | [Rowwise EP FP8 fused autograd](fp8/rowwise_ep/fused_autograd.md) | Current reference / tuning TODOs | Understanding the fused rowwise FP8 dispatch-experts-combine autograd node and remaining backward hot spots. |
+| [Rowwise FP8 unwritten capacity rows](fp8/rowwise_ep/unwritten_capacity_rows.md) | Fix note / decision record | Understanding why unwritten rowwise FP8 capacity rows are allowed only when expert offsets exclude them, and why hot-path zeroing is diagnostic-only. |
 | [MXFP8 Wgrad kernel problem](fp8/kernels/wgrad_kernel_problem.md) | Historical design note | Reviewing why exact natural-layout MXFP8 Wgrad is not the current path. |
 | [Two-chunk MXFP8 quantization](fp8/kernels/two_chunk_mxfp8_quantization.md) | Decision record / tuning TODOs | Understanding why rowwise FP8 recompute-mode up/gate save-Q uses two half-width quantization kernels instead of one full-width kernel. |
 | [PyTorch FP8 autograd status QA](fp8/pytorch_fp8_autograd_status_qa.md) | Snapshot | Reasoning about PyTorch FP8 dtype/autograd limitations. Recheck upstream release status before citing as current. |
@@ -97,6 +99,8 @@ Folder: `expert_parallel/`
 | --- | --- | --- |
 | [MoE block forward path map](expert_parallel/forward_paths/moe_block_forward_paths.md) | Current reference | Understanding which MoE forward implementation runs for no-EP, sync 1D EP, no-sync EP, rowwise EP, TBO, and rowwise FP8 combinations. |
 | [NCCL vs NVSHMEM for expert parallel](expert_parallel/backends/nccl_vs_nvshmem.md) | Decision record | Choosing or revisiting the EP communication backend. |
+| [OLMo rowwise EP vs DeepEP](expert_parallel/backends/olmo_rowwise_ep_vs_deepep.md) | Comparison note | Comparing OLMo's rowwise no-sync EP runtime with DeepEP V2/V1 as a possible future communication backend. |
+| [DeepEP, DeepGEMM Mega MoE, and OLMo rowwise EP](expert_parallel/backends/deepep_deepgemm_mega_moe_vs_olmo_rowwise.md) | Current assessment / future design | Understanding DeepEP V1/V2, DeepGEMM Mega MoE wave scheduling, rank-dedup traffic, and what an OLMo-native wave implementation would require. |
 | [OLMo-owned vs Torch symmetric memory](expert_parallel/nvshmem/olmo_vs_torch_symmetric_memory.md) | Current reference | Understanding `OLMO_USE_OWN_SYMM_MEM`, OLMo-owned NVSHMEM allocation, Torch `_symmetric_memory`, and which backend supports each EP no-sync path. |
 | [Rowwise dispatch/combine GET/PUT kernel stack](expert_parallel/nvshmem/rowwise_dispatch_combine_get_put.md) | Current reference | Building the right mental model across logical dispatch/combine, Python autograd names, C++/CUDA wrappers, and NVSHMEM GET/PUT primitives. |
 | [Symmetric buffer lifetime leases](expert_parallel/nvshmem/symmetric_buffer_lifetime_leases.md) | Current reference | Understanding how EP no-sync rowwise symmetric buffers avoid PP lifetime bugs, stale dispatch payloads, dynamic symmetric-memory allocation, and setup-dependent lease vs scratch behavior under recompute. |
@@ -108,6 +112,10 @@ Folder: `expert_parallel/`
 ## Pipeline Parallel
 
 Folder: `pipeline_parallel/`
+
+| Topic | Status | Read when |
+| --- | --- | --- |
+| [PP dry-run acceleration plan](pipeline_parallel/pp_dry_run_acceleration_plan.md) | Active design / implementation note | Understanding independent-stage PP dry-run warmup, why buffer high-water still comes from the full training schedule, and when to use full true-PP validation. |
 
 ### 1F1B-V
 

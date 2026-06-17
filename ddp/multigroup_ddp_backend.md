@@ -17,6 +17,10 @@ The main code paths are:
 - `OLMo-core/src/olmo_core/train/train_module/transformer/moe_train_module.py`
 - `OLMo-core/src/olmo_core/optim/moe_optimizer.py`
 
+Related design note:
+
+- `dev_notes/moe/ddp_model_topology_and_slots_design.md`
+
 ## Why Not FSDP For MoE
 
 Other parts of OLMo-core use PyTorch FSDP/FSDP2 for dense transformer training.
@@ -119,6 +123,25 @@ else:
 
 When EP is disabled, `epdp_group` falls back to the dense parameter group, so
 the same wrapper still works as ordinary single-group DDP or dense DP x CP.
+
+This is the right level for OLMoE and Qwen today because both model families
+use `MoEFusedV2TransformerBlock` as their MoE block. Nemotron-like hybrid
+models put Mamba, attention, and MoE in separate one-operation blocks. For that
+case, the DDP wrapper should eventually consume an explicit model topology
+manifest instead of relying on `MoEFusedV2Transformer`/block-specific traversal.
+
+The manifest should answer:
+
+```text
+which modules are train blocks?
+which train blocks contain MoE units?
+which parameters are dense replicated params?
+which parameters are expert params reduced over EP-DP?
+which blocks/units support TBO, EP, rowwise FP8, and PP?
+```
+
+That keeps the DDP process-group and bucket contract unchanged while allowing
+models with different semantic block shapes to participate.
 
 ## Bucket Design
 
