@@ -25,7 +25,7 @@ Code repo: `/workspace/OLMo-core`
 Working branch:
 
 ```text
-tianhua/ddp-promotion
+tianhua/olmo-ddp
 ```
 
 Baseline checkpoint before promotion:
@@ -104,6 +104,12 @@ DDP topology iterator commit:
 
 ```text
 8b8a6afee Add DDP model topology iterators
+```
+
+DDP promotion checkpoint commit:
+
+```text
+7b7e36e1b Promote DDP training stack
 ```
 
 ## Critical Decisions
@@ -321,6 +327,53 @@ Consequences:
   off routed experts.
 - If future dense DDP variants need more MLP forms, extend the shared-expert
   family rather than adding the FSDP `FeedForward` path to this block.
+
+### 2026-06-18: Keep DDP Init-Sync And Serialize Startup Group Creation
+
+Decision: keep `MultiGroupDistributedDataParallel(init_sync=True)` as the
+default for `OLMoDDPModel.apply_dp()`. Add startup diagnostics around DDP
+wrapping and init-sync, and serialize explicit startup process-group creation
+phases with world barriers:
+
+```text
+PP P2P process groups
+global barrier
+high-priority EP-MP process groups
+global barrier
+DDP wrapping and init-sync
+```
+
+`OLMO_DDP_INIT_SYNC=0` can disable DDP init-sync only as an emergency
+debug/bring-up override. `OLMO_DDP_DEBUG_INIT_SYNC=1` logs each
+`MultiGroupDistributedDataParallel.init_sync()` process-group verification and
+broadcast boundary.
+
+Rationale:
+
+- The DDP startup broadcast/shape check is a useful safety assertion and should
+  work correctly.
+- A 64-node `OLMoE3-dev-260614-m001` run on 2026-06-18 initially looked like an
+  async-bookkeeping hang because rank 0 had printed `Creating new process group
+  for async bookkeeping`, while ranks 48-63 were sampled in
+  `_verify_param_shape_across_processes()` from
+  `MultiGroupDistributedDataParallel.init_sync()`.
+- A later live run with `OLMO_DDP_INIT_SYNC=0` still stalled before DDP
+  wrapping: rank-0 workers were sampled inside `dist.new_subgroups_by_enumeration`
+  for the high-priority EP-MP process group, while node-48 workers were sampled
+  inside `dist.new_subgroups_by_enumeration` for PP P2P process groups.
+- That points to startup process-group creation phase overlap/order rather than
+  DDP init-sync itself as the first thing to fix.
+
+Consequences:
+
+- Keep trainer async bookkeeping enabled. This decision does not disable the
+  bookkeeping process group.
+- Keep DDP init-sync enabled by default.
+- Do not let faster ranks enter a later `new_subgroups_by_enumeration()` phase
+  while slower ranks are still creating the previous startup group family.
+- If init-sync still stalls after process-group creation is serialized, use
+  `OLMO_DDP_DEBUG_INIT_SYNC=1` to identify the exact DDP process group and
+  parameter range.
 
 ## Progress Log
 
@@ -703,6 +756,65 @@ Verification:
   wrappers.
 - `dry_run` passed for Qwen3-30B, Qwen3.6, GPT-OSS, and Nemotron converted
   wrappers.
+
+## June 18 Skip-Step NaN / Grad-Spike Handling
+
+Observation: `OLMoE3-dev-260614-m002.py` reached the first NaN loss at step
+4436 after normal rank-0 metrics at step 4430
+(`train/CE loss=2.329`, `optim/total grad norm=0.1618`,
+`optim/step skipped=0.0`). By the step-4440 metrics the run was permanently
+NaN with `optim/step skipped=1.0000`, all rowwise token drop rates at `0.8438`,
+and all rowwise symmetric-buffer utils at `1.0000`.
+
+Decision / fix direction:
+
+- Nonfinite loss or total grad norm in the DDP optimizer should hard-fail before
+  the update. Do not treat NaN as a recoverable skip-step event.
+- The check must not introduce a host sync on the normal path. Use
+  `torch._assert_async(torch.isfinite(...).all(), ...)` in
+  `OLMoDDPOptimizer.step()`.
+- Keep the AdamW foreach hot path free of extra skip-mask scaling. In the DDP
+  optimizer, nonfinite loss/grad norm now hard-fails and finite outliers are
+  clipped before AdamW moment math, so the generic `step_factor` arithmetic mask
+  remains sufficient without adding another per-parameter foreach allocation.
+
+Notes:
+
+- A skipped step with nonfinite loss/grad norm should now fail before optimizer
+  state or parameters are updated.
+- The bug is not PP-specific, but PP can make it easier to hit if accumulated
+  grads are spikier. Continue investigating PP-specific sources of the first
+  spike separately.
+- `OLMoDDPOptimizerConfig.check_nan_inf_grad` now exists and defaults to `True`.
+- `OLMO_DDP_DEBUG_GRAD_NORMS=<N>` prints the top `N` local grad norms on
+  selected ranks, and `OLMO_DDP_DEBUG_GRAD_NORMS_MIN=<threshold>` can gate that
+  debug logging until the total grad norm crosses a threshold. This is a
+  sync-heavy diagnostic path and should stay off in normal training.
+
+## June 18 Rowwise Capacity Padding / Grad Spike Finding
+
+Observation: the BF16 rowwise no-sync path used capacity-padded local expert
+split sizes for `routed_experts`, while the FP8 path used true local expert
+split sizes. This conflicted with the rowwise combine-backward contract:
+`rowwise_dispatch_put` writes only valid route rows, and the reused symmetric
+grad buffer can contain stale data in untouched capacity rows.
+
+Decision:
+
+- Rowwise dispatch/combine buffers remain capacity-sized.
+- Valid routed rows are laid out densely at the front of the rank-major expert
+  buffer. Capacity padding is tail-only.
+- Grouped expert GEMMs and their backward/wgrad must use true
+  `recv_splits_by_src_local.sum(dim=0)` expert counts, not capacity-padded
+  counts.
+- Tail rows may be uninitialized/stale and must stay outside grouped-mm offsets.
+  They are safe only because rowwise combine kernels address explicit valid
+  route rows.
+
+Implementation note: the normal BF16 rowwise path and low-priority rowwise TBO
+path now pass true local expert counts into `routed_experts`. This avoids padded
+tail rows participating in expert backward/wgrad, which is a plausible source
+of rare pre-NaN grad spikes without an obvious forward-loss anomaly.
 
 ## Open Work
 

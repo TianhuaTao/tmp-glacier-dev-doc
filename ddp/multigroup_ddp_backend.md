@@ -12,9 +12,9 @@ train module, FP8 weight stores, and optimizer.
 The main code paths are:
 
 - `OLMo-core/src/olmo_core/nn/parallel/distributed.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/model.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/block.py`
-- `OLMo-core/src/olmo_core/train/train_module/transformer/moe_train_module.py`
+- `OLMo-core/src/olmo_core/nn/ddp/model.py`
+- `OLMo-core/src/olmo_core/nn/ddp/block.py`
+- `OLMo-core/src/olmo_core/train/train_module/transformer/ddp_train_module.py`
 - `OLMo-core/src/olmo_core/optim/moe_optimizer.py`
 
 Related design note:
@@ -123,6 +123,45 @@ else:
 
 When EP is disabled, `epdp_group` falls back to the dense parameter group, so
 the same wrapper still works as ordinary single-group DDP or dense DP x CP.
+
+## Init-Sync Policy
+
+`MultiGroupDistributedDataParallel` uses constructor-time `init_sync=True` by
+default. That mode verifies parameter shapes across each process group and
+broadcasts parameters from group rank 0. For the OLMoDDP train stack,
+`OLMoDDPModel.apply_dp()` should keep this enabled in normal runs. It can be
+disabled only as an emergency debugging override:
+
+```text
+OLMO_DDP_INIT_SYNC=0
+```
+
+The OLMoDDP setup order is:
+
+```text
+split/apply PP
+apply EP and tag EP-sharded params
+materialize/init local model-part weights
+wrap with MultiGroupDistributedDataParallel
+```
+
+Replica equality should be established by deterministic initialization and then
+checked/reinforced by DDP init-sync:
+
+- dense replicated params use the same seed across the dense DP group
+- EP-sharded expert params use an EP-MP rank-adjusted seed, so replicas inside
+  the EP-DP group agree while different EP-MP shards intentionally differ
+
+On 2026-06-18, a 64-node `OLMoE3-dev-260614-m001` startup initially looked
+like either a DDP init-sync or async-bookkeeping problem. A later live run with
+`OLMO_DDP_INIT_SYNC=0` still stalled before DDP wrapping: faster ranks had
+entered high-priority EP-MP process-group creation while slower PP peers were
+still inside PP P2P process-group creation. The startup group-creation phases
+are now explicitly serialized with world barriers before DDP wrapping.
+
+Keep async bookkeeping enabled unless there is a separate bookkeeping bug. When
+debugging DDP init-sync itself, set `OLMO_DDP_DEBUG_INIT_SYNC=1` to log each
+process group's shape-verification and broadcast boundary.
 
 This is the right level for OLMoE and Qwen today because both model families
 use `MoEFusedV2TransformerBlock` as their MoE block. Nemotron-like hybrid
