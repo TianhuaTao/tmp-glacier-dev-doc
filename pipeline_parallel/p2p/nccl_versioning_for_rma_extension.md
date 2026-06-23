@@ -8,6 +8,7 @@ The PP one-sided P2P plan depends on NCCL 2.29 APIs:
 
 ```text
 ncclPutSignal(...)
+ncclSignal(...)
 ncclWaitSignal(...)
 ncclCommWindowRegister(...)
 ```
@@ -110,6 +111,7 @@ and `nm` showed the required symbols are present:
 ```text
 ncclCommWindowRegister
 ncclPutSignal
+ncclSignal
 ncclWaitSignal
 ```
 
@@ -193,6 +195,12 @@ ctx    = 0
 The PP RMA transport uses `opCnt=1` for each logical receive and relies on a
 consistent per-peer FIFO ordering between puts and waits.
 
+The one-lane ack transport uses the same constraint in the reverse direction:
+receiver-free acks are sent with `ncclSignal(peer, sigIdx=0, ctx=0)` on
+separate ack communicators, one communicator per logical PP `(direction, edge)`
+channel. That lets a sender wait for the correct channel's destination-slot
+credit before reusing data slot 0, without needing `sigIdx` or `ctx` as tags.
+
 ## What This Means For Training Without Code Changes
 
 For a one-time-use container, it is reasonable to run existing training after
@@ -266,3 +274,104 @@ qualification.
   `/workspace/dev_notes/pipeline_parallel/p2p/one_sided_pipeline_p2p_design.md`
 - EP backend decision:
   `/workspace/dev_notes/expert_parallel/backends/nccl_vs_nvshmem.md`
+
+## 2026-06-19 Current Env Status
+
+The current workspace image is in good shape for the NCCL RMA prototype:
+
+```text
+torch:              2.12.0+cu130
+torch CUDA:         13.0
+torch helper NCCL:  (2, 29, 7)
+RMA header:         /opt/conda/lib/python3.12/site-packages/nvidia/nccl/include
+RMA library:        /opt/conda/lib/python3.12/site-packages/nvidia/nccl/lib/libnccl.so.2
+ncclGetVersion():   22907
+```
+
+There is still an older system NCCL install under `/usr`:
+
+```text
+/usr/include/nccl.h: NCCL_VERSION_CODE 22803
+```
+
+That older header/runtime does not expose `ncclPutSignal` / `ncclSignal` /
+`ncclWaitSignal`, so the RMA extension must not accidentally compile or link
+against `/usr`. The OLMo RMA loader now searches explicit NCCL installs,
+requires `NCCL_VERSION_CODE >= 22900`, prefers the Python package NCCL path,
+and links the exact versioned soname when only `libnccl.so.2` is present:
+
+```text
+-I/opt/conda/lib/python3.12/site-packages/nvidia/nccl/include
+-L/opt/conda/lib/python3.12/site-packages/nvidia/nccl/lib
+-l:libnccl.so.2
+-Wl,-rpath,/opt/conda/lib/python3.12/site-packages/nvidia/nccl/lib
+```
+
+This matters because some env images may still be Torch 2.11 / CUDA 12.8 with
+NCCL 2.28.x. Those images should keep using the existing `p2p_backend="nccl"`
+path unless they provide a matching NCCL 2.29+ header and runtime through
+`NCCL_HOME` or `NCCL_INCLUDE_DIR` plus `NCCL_LIB_DIR`.
+
+Smoke commands that passed in this image:
+
+```bash
+PYTHONPATH=src pytest -q \
+  src/test/kernels/nccl_rma_p2p_test.py \
+  src/test/train/train_module/transformer/pipeline_rma_transport_test.py \
+  src/test/train/train_module/transformer/config_test.py
+
+PYTHONPATH=src OLMO_NCCL_RMA_EXT_VERBOSE=1 \
+  torchrun --standalone --nproc_per_node=2 \
+  src/test/kernels/nccl_rma_p2p_smoke.py
+
+PYTHONPATH=src torchrun --standalone --nproc_per_node=2 \
+  src/test/train/train_module/transformer/pipeline_rma_transport_smoke.py
+
+PYTHONPATH=src torchrun --standalone --nproc_per_node=2 \
+  src/test/train/train_module/transformer/pipeline_rma_schedule_smoke.py
+
+PYTHONPATH=src OLMO_NCCL_RMA_EXT_VERBOSE=1 \
+  torchrun --standalone --nproc_per_node=2 \
+  src/test/train/train_module/transformer/pipeline_rma_ack_transport_smoke.py
+
+PYTHONPATH=src OLMO_RMA_SCHEDULE_SMOKE_BACKEND=nccl_rma_ack \
+  torchrun --standalone --nproc_per_node=2 \
+  src/test/train/train_module/transformer/pipeline_rma_schedule_smoke.py
+
+PYTHONPATH=src OLMO_RMA_DEBUG_P2P_BACKEND=nccl_rma_ack \
+  OLMO_RMA_DEBUG_MAX_STEPS=1 \
+  OLMO_PP_DRY_RUN_MODE=reduced_true_pp \
+  OLMO_PP_DRY_RUN_MICROBATCHES=2 \
+  torchrun --standalone --nproc_per_node=8 \
+  src/scripts/train/OLMoE3-dev-260614-s002-rma-debug.py \
+  train rma-debug-rma-ack ai2/jupiter
+```
+
+One caveat: do not use `OLMO_NCCL_RMA_EXT_FORCE_REBUILD=1` with the raw
+two-rank smoke as currently written. Rank 0 loads/rebuilds the extension before
+the broadcast while rank 1 is already waiting in `broadcast_object_list()`, so
+the extension loader's distributed rebuild barrier can deadlock. Normal cached
+loads and first-time non-forced builds work for the tested smokes.
+
+## 2026-06-20 Inter-node Host RMA Check
+
+A 2-node, 1-rank-per-node smoke on `holmes-cs-aus-555` and
+`holmes-cs-aus-556` showed that the NCCL 2.29.7 host-enqueued one-sided RMA
+APIs are not supported for that inter-node communicator. The direct transport
+smoke failed with NCCL's own warning:
+
+```text
+NCCL WARN One sided RMA: host RMA is not supported in this communicator.
+ncclPutSignal(...): invalid argument
+ncclWaitSignal(...): invalid argument
+```
+
+The same code path passes on a single node. Therefore version availability
+(`ncclGetVersion() == 22907` and symbols present) is necessary but not sufficient
+for this prototype: the communicator also has to support host-enqueued RMA. In
+the tested environment, that means the RMA PP backends are single-node only.
+
+The pipeline backend executor now falls back to `p2p_backend="nccl"` when a
+requested RMA backend sees multiple hostnames in the P2P group. Direct transport
+construction still fails fast for multi-node groups so low-level tests do not
+mask the unsupported NCCL capability.

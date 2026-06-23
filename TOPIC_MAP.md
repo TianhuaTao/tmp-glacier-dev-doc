@@ -82,6 +82,7 @@ Folder: `ddp/`
 | --- | --- | --- |
 | [OLMo DDP promotion thread](ddp/olmo_ddp_promotion_thread.md) | Active implementation thread | Tracking progress, decisions, branch commits, and next steps while promoting the MoE V2 DDP stack to `OLMoDDPModel` and `OLMoDDPTrainModule`. |
 | [MoE multi-group DDP backend](ddp/multigroup_ddp_backend.md) | Current reference | Understanding why MoE V2 uses OLMo-owned DDP instead of FSDP, stock DDP, or `replicate()`, and how grad buffers, FP8, PP, EP groups, and the optimizer fit together. |
+| [Torch compile embedding backward nondeterminism](ddp/torch_compile_embedding_backward_nondeterminism.md) | Fix note / investigation record | Debugging run-to-run divergence where the first pre-optimizer diff is `module.embeddings.weight`, especially with `torch.compile(self.forward_embed)`, repeated token IDs, and deterministic-kernel tradeoffs. |
 
 ## Optimizer
 
