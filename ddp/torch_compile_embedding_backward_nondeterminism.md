@@ -241,12 +241,6 @@ This is the best targeted debug option:
 OLMO_COMPILE_FORWARD_EMBED=0
 ```
 
-or:
-
-```bash
-OLMO_DEBUG_SKIP_FORWARD_EMBED_COMPILE=1
-```
-
 ### Global deterministic algorithms
 
 Works for the minimal compiled embedding repro:
@@ -314,12 +308,6 @@ OLMO_COMPILE_FORWARD_EMBED unset
 OLMO_COMPILE_FORWARD_EMBED=0
 ```
 
-The explicit debug opt-out also works:
-
-```bash
-OLMO_DEBUG_SKIP_FORWARD_EMBED_COMPILE=1
-```
-
 Global deterministic algorithms are not enabled by this code path.
 
 ## Useful Dump Controls
@@ -345,6 +333,7 @@ OLMO_DEBUG_DUMP_FULL_GRADS_RANKS=0
 For optimizer grad norm payloads:
 
 ```bash
+OLMO_DEBUG_DUMP_OPTIM_GRAD_NORMS=1
 OLMO_DDP_DEBUG_GRAD_NORMS=0
 OLMO_DDP_DEBUG_GRAD_NORMS_RANKS=all
 ```
@@ -367,11 +356,8 @@ OLMO_COMPILE_FORWARD_EMBED=0
 
 Most conservative compile isolation:
 
-```bash
-OLMO_DEBUG_SKIP_BLOCK_COMPILE=1
-OLMO_DEBUG_SKIP_TBO_LAST_STEP_COMPILE=1
-OLMO_DEBUG_SKIP_FORWARD_EMBED_COMPILE=1
-```
+Use the trainer config's compile switches for broad no-compile runs. Use
+`OLMO_COMPILE_FORWARD_EMBED=0` only when isolating the embedding compile path.
 
 Avoid using global deterministic algorithms as the first-line fix unless the
 goal is to validate PyTorch kernel behavior itself:
