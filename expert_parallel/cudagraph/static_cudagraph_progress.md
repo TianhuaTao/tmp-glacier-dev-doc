@@ -47,13 +47,17 @@ The target path is intentionally narrow:
 
 ## Historical Path
 
-The graph-specific path lives in:
+The graph-specific path was prototyped as:
 
 ```text
 /workspace/OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_rowwise_cudagraph.py
 ```
 
-Block wiring is in:
+That file is not part of the current active backend. The current rowwise
+implementation is `ep_no_sync_rowwise.py`, with block dispatch through
+`OLMo-core/src/olmo_core/nn/ddp/block.py`.
+
+Historical block wiring was in:
 
 ```text
 /workspace/OLMo-core/src/olmo_core/nn/moe/v2/block.py
@@ -301,7 +305,8 @@ and block hidden-state-shaped tensors:
 
 Those are separate from the original dispatch-to-grouped-mm copy.
 
-Syntax/format checks used:
+Historical syntax/format checks used at the time. The graph-specific file is
+retired and may no longer exist in the current tree:
 
 ```bash
 python -m py_compile src/olmo_core/nn/moe/v2/ep_no_sync_rowwise_cudagraph.py
@@ -347,14 +352,19 @@ Added an experimental BF16-only fused autograd path, gated by:
 ep_no_sync_rowwise_fused_autograd=True
 ```
 
+This flag/path is retired historical context, not a current launch knob.
+
 The intent is to make this sequence one explicit autograd ownership boundary:
 
 ```text
 rowwise dispatch -> up/gate grouped-mm -> SwiGLU -> down grouped-mm -> rowwise combine
 ```
 
-The split CUDA-graph path remains available as the baseline when
+The split CUDA-graph path was available as the baseline when
 `ep_no_sync_rowwise_fused_autograd=False`.
+
+That split CUDA-graph baseline is also retired; use the normal rowwise
+`ExpertParallelConfig(path="rowwise_nvshmem")` path for current work.
 
 Important AOTAutograd finding: compiling the fused Python `autograd.Function`
 with `fullgraph=True, mode="reduce-overhead"` is not currently viable. AOT traces

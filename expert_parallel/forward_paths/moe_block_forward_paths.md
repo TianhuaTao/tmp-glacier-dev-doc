@@ -1,6 +1,6 @@
 # MoE Block Forward Path Map
 
-Date: 2026-05-12
+Date: 2026-06-23
 
 ## Purpose
 
@@ -12,18 +12,19 @@ experts at all.
 
 The main code entry points are:
 
-- `OLMo-core/src/olmo_core/nn/moe/v2/block.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/model.py`
+- `OLMo-core/src/olmo_core/nn/ddp/block.py`
+- `OLMo-core/src/olmo_core/nn/ddp/model.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_config.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/no_ep.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_sync_1d.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_1d.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_rowwise.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/ep_sync_tbo.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tbo_1d.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tma_ibgda.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_wave.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tbo_rowwise.py`
 
-Local OLMo docs do not currently have a single path map for these variants; this
-file is intended to be that map.
+`OLMo-core/src/olmo_core/nn/moe/v2/block.py` is now a compatibility import for
+`OLMoDDPTransformerBlock`; current behavior lives in the DDP block/model files.
 
 ## First Split: Normal Forward vs TBO Forward
 
@@ -32,9 +33,9 @@ There are two top-level execution modes.
 Normal model forward:
 
 ```text
-MoEFusedV2Transformer.forward()
+OLMoDDPTransformer.forward()
   -> _forwrad_one_block()  # current method name in model.py
-  -> MoEFusedV2TransformerBlock.forward()
+  -> OLMoDDPTransformerBlock.forward()
 ```
 
 In this mode the block chooses between no-EP, sync EP, no-sync 1D EP, and
@@ -43,20 +44,18 @@ no-sync rowwise EP.
 TBO model forward:
 
 ```text
-MoEFusedV2Transformer.forward()
+OLMoDDPTransformer.forward()
   -> forward_tbo()
-  -> block.combined_forward_ep_tbo()
+  -> block.combined_forward_rowwise_nvshmem_tbo()
 ```
 
-TBO does not go through `MoEFusedV2TransformerBlock.forward()` for MoE blocks.
-It chunks the batch into two lanes, runs all dense blocks first, then drives MoE
-blocks with dedicated two-batch-overlap functions. `combined_forward_ep_tbo()`
-then dispatches again to the sync TBO path or one of the no-sync TBO paths.
+TBO does not go through `OLMoDDPTransformerBlock.forward()` for MoE blocks. It
+chunks the batch into two lanes, runs all dense blocks first, then drives MoE
+blocks with the dedicated rowwise-NVSHMEM two-batch-overlap function.
 
-Unlike normal block forward, the TBO dispatcher does not apply the
-`ep_no_sync and self.training` guard before choosing no-sync. If a TBO block has
-`ep_no_sync=True`, it enters the no-sync TBO family. Treat TBO as a training
-runtime unless that behavior is explicitly revisited.
+Unlike normal block forward, the TBO dispatcher is not a general EP-path
+dispatcher anymore. `ExpertParallelConfig` validates that TBO is only used with
+`path="rowwise_nvshmem"`.
 
 This is the most common source of confusion: "rowwise + TBO" is not
 `combined_forward_ep_no_sync_rowwise()` with a TBO flag. It is a separate staged
@@ -64,17 +63,21 @@ implementation in `ep_no_sync_tbo_rowwise.py`.
 
 ## Normal Block Forward Decision Tree
 
-The non-TBO branch in `MoEFusedV2TransformerBlock.forward()` is:
+The non-TBO branch in `OLMoDDPTransformerBlock.forward()` is:
 
 ```text
 if no routed experts:
   combined_forward_shared_only()
 else if EP is disabled:
   combined_forward_no_ep()
-else if ep_no_sync and training:
-  if ep_no_sync_use_rowwise_all_to_all:
+else if block.ep.no_sync and training:
+  if block.ep.path == wave_mega:
+    combined_forward_ep_wave()
+  else if block.ep.path == rowwise_tma_ibgda:
+    combined_forward_ep_no_sync_tma_ibgda()
+  else if block.ep.path == rowwise_nvshmem:
     combined_forward_ep_no_sync_rowwise()
-  else:
+  else if block.ep.path == no_sync_1d:
     combined_forward_ep_no_sync_1d()
 else:
   combined_forward_ep_1d()
@@ -84,8 +87,10 @@ Two details matter:
 
 - EP no-sync is only used while `self.training` is true. Eval falls back to
   synced 1D EP because no-sync can freeze when ranks see different token counts.
-- `ep_no_sync_use_2d_all_to_all=True` is no longer a real path. The code raises
-  and says the 2D all-to-all path was removed.
+- `no_sync_2d_removed` is not a real path. The config raises and says the 2D
+  all-to-all path was removed.
+- `rowwise_tma_ibgda` and `wave_mega` are experimental opt-in paths. They are
+  intentionally not defaults.
 
 ## Path Summary
 
@@ -93,12 +98,12 @@ Two details matter:
 | --- | --- | --- | --- | --- |
 | Shared-only | Block has no routed experts | `block.py` | none for routed experts | Runs attention plus shared experts only. |
 | No-EP | Routed experts exist, `ep_enabled=False` | `no_ep.py` | none across EP ranks | All routed experts are local to the rank's model shard. Router indices are global expert IDs, but execution is local. |
-| Sync 1D EP | `ep_enabled=True` and no-sync is off, or eval mode | `ep_sync_1d.py` | token-count all-to-all, variable-size token all-to-all, reverse all-to-all | Correctness baseline and eval-safe path. Uses host-side split sizes when required by the all-to-all implementation. |
-| No-sync 1D EP | `ep_no_sync=True`, training, `ep_no_sync_use_rowwise_all_to_all=False` | `ep_no_sync_1d.py` | symmetric-memory vdev dispatch/combine with fixed rank capacity | Legacy no-sync path. Kept partly because 1D no-sync TBO shares its machinery. |
-| No-sync rowwise EP | `ep_no_sync=True`, training, `ep_no_sync_use_rowwise_all_to_all=True` | `ep_no_sync_rowwise.py` | rowwise NVSHMEM dispatch/combine | Current production no-sync direction. Supports bf16 payloads and the rowwise FP8 no-TBO subpath. |
-| Sync 1D EP + TBO | `model.tbo=True`, `ep_enabled=True`, block `ep_no_sync=False` | `ep_sync_tbo.py` | same synced 1D EP primitives, but overlapped across two batch lanes | Requires EP and even batch size. Dense blocks must precede all MoE blocks. |
-| No-sync 1D EP + TBO | `model.tbo=True`, block `ep_no_sync=True`, rowwise flag false | `ep_no_sync_tbo_1d.py` | staged vdev dispatch/combine | Uses staged A/D/E/C/tail functions and two no-sync slots. |
-| No-sync rowwise EP + TBO | `model.tbo=True`, block `ep_no_sync=True`, rowwise flag true | `ep_no_sync_tbo_rowwise.py` | staged rowwise NVSHMEM dispatch/combine | Uses one EP-group comm stream for rowwise collectives and per-lane slots. Rowwise FP8 is not implemented for TBO. |
+| Sync 1D EP | `ep_enabled=True` and `block.ep.path == "sync_1d"`, or eval mode | `ep_sync_1d.py` | token-count all-to-all, variable-size token all-to-all, reverse all-to-all | Correctness baseline and eval-safe path. Uses host-side split sizes when required by the all-to-all implementation. |
+| No-sync 1D EP | `block.ep.path == "no_sync_1d"`, training | `ep_no_sync_1d.py` | symmetric-memory vdev dispatch/combine with fixed rank capacity | Legacy no-sync path. TBO is removed for this path. |
+| Rowwise NVSHMEM EP | `block.ep.path == "rowwise_nvshmem"`, training | `ep_no_sync_rowwise.py` | rowwise NVSHMEM dispatch/combine | Current production no-sync direction. Supports bf16 payloads and the rowwise FP8 no-TBO subpath. |
+| Rowwise TMA/IBGDA EP | `block.ep.path == "rowwise_tma_ibgda"`, training | `ep_no_sync_tma_ibgda.py` | experimental TMA/IBGDA rowwise dispatch/combine | BF16-only experimental transport replacement. Not the default; TBO and FP8 reject. |
+| Wave/Mega EP | `block.ep.path == "wave_mega"`, training flag set but run under `torch.no_grad()` | `ep_wave.py` | experimental BF16 MegaMoE peer-group forward | Forward-only/no-grad bring-up path. Not a training backend until backward exists. |
+| Rowwise NVSHMEM EP + TBO | `model.tbo=True`, `block.ep.path == "rowwise_nvshmem"`, `block.ep.schedule == "tbo"` | `ep_no_sync_tbo_rowwise.py` | staged rowwise NVSHMEM dispatch/combine | Uses one EP-group comm stream for rowwise collectives and per-lane slots. Rowwise FP8 is not implemented for TBO. |
 
 ## No-EP Path
 
@@ -145,7 +150,7 @@ The implementation then copies split sizes to CPU when needed and calls
 simple, but it has synchronization/host interaction that no-sync paths were
 designed to avoid.
 
-Eval uses this path even if `ep_no_sync=True`.
+Eval uses this path even if `block.ep.no_sync` is true.
 
 ## No-Sync 1D EP Path
 
@@ -213,13 +218,15 @@ Related notes:
 
 ## TBO Requirements
 
-`MoEFusedV2Transformer.forward_tbo()` enforces or assumes:
+`OLMoDDPTransformer.forward_tbo()` enforces or assumes:
 
 - EP must be enabled.
+- Every routed MoE block must have
+  `ExpertParallelConfig(path="rowwise_nvshmem", schedule="tbo")`.
 - Local batch size must be even so it can split into `x0` and `x1`.
 - Dense blocks must come before MoE blocks; once a MoE block appears, later
   dense blocks are not allowed.
-- With EP no-sync, `ep_no_sync_shared_slots >= 2`.
+- With TBO, `block.ep.shared_slots >= 2`.
 - The check runs during forward because PP may alter which layers live on a
   given model part.
 
@@ -227,53 +234,12 @@ TBO is primarily a schedule transformation for MoE blocks. It overlaps two
 half-batches through each MoE block by letting one lane carry a pending context
 while the other lane advances.
 
-## Sync 1D EP + TBO
+## Removed TBO Paths
 
-`ep_sync_tbo.py` implements TBO for the synced 1D EP path. It still uses the
-same high-level communication primitives as `combined_forward_ep_1d()`:
-
-```text
-token-count all_to_all
-  -> token all_to_all
-  -> local experts
-  -> reverse all_to_all
-```
-
-The difference is staging. For each MoE block, x0 is advanced while x1 either
-starts fresh or finishes the previous block's pending reverse all-to-all and
-local tail work. The pending state is a `SyncedTboPendingContext` carrying:
-
-- `global_x`
-- send/receive counts
-- local unpermute metadata
-- router weights
-- shared expert output
-- attention residual output
-- the block that created the pending work
-
-The final model step calls `_tbo_last_step()` to finish the last x1 pending
-context and then runs the LM head for both halves.
-
-## No-Sync 1D EP + TBO
-
-`ep_no_sync_tbo_1d.py` decomposes the 1D no-sync path into stages:
-
-```text
-A: attention, router, shared expert launch, capacity/drop, local permute
-D: dispatch launch on no-sync comm stream
-E: wait dispatch, reorder by local expert, run routed experts
-C: combine launch on no-sync comm stream
-Tail: wait combine/shared, restore/drop/unpermute, merge, residual/norm
-```
-
-`combined_forward_ep_no_sync_tbo()` interleaves these stages across lane 0 and
-lane 1. It returns the completed output for x0 and a pending context for x1.
-The pending x1 context is completed either by the next MoE block or by the
-model-level `_tbo_last_step()`.
-
-This path requires torch grouped-mm support and no host-side split-size
-communication. It raises if the rowwise flag is set, because rowwise TBO lives
-in `ep_no_sync_tbo_rowwise.py`.
+`ep_sync_tbo.py` and `ep_no_sync_tbo_1d.py` are kept only as guards/historical
+implementation context. They raise and redirect callers to
+`ExpertParallelConfig(path="rowwise_nvshmem", schedule="tbo")`. Current TBO is
+rowwise NVSHMEM only.
 
 ## No-Sync Rowwise EP + TBO
 
@@ -309,9 +275,9 @@ FP8 is not a separate top-level MoE block forward implementation.
 Current FP8 work is a subpath of no-sync rowwise EP:
 
 ```text
-ep_no_sync_use_rowwise_all_to_all=True
+block.ep.path == rowwise_nvshmem
 rowwise_fp8.enabled=True
-model.tbo=False
+block.ep.schedule == normal
 ```
 
 In that case rowwise dispatch/combine move MXFP8 q/scales instead of bf16 row
@@ -333,10 +299,10 @@ Use these names in notes and PRs:
 - `no-EP`: local routed-expert execution, no EP communication.
 - `sync 1D EP`: token-count sync plus variable-size all-to-all.
 - `no-sync 1D EP`: legacy symmetric-memory vdev dispatch/combine.
-- `no-sync rowwise EP`: rowwise NVSHMEM dispatch/combine.
-- `sync 1D EP + TBO`: synced EP path under model-level two-batch overlap.
-- `no-sync 1D EP + TBO`: staged 1D no-sync TBO path.
-- `no-sync rowwise EP + TBO`: staged rowwise no-sync TBO path.
+- `rowwise NVSHMEM EP`: production rowwise NVSHMEM dispatch/combine.
+- `rowwise TMA/IBGDA EP`: experimental BF16 rowwise transport replacement.
+- `wave/Mega EP`: experimental BF16 forward-only/no-grad MegaMoE path.
+- `rowwise NVSHMEM EP + TBO`: staged rowwise no-sync TBO path.
 - `rowwise FP8`: FP8 payload/compute subpath of no-sync rowwise EP, not a
   separate top-level block dispatcher.
 

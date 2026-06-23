@@ -1,6 +1,6 @@
 # MoE V2 Supported-Mode Snapshot
 
-Date: 2026-05-12
+Date: 2026-06-23
 
 ## Status
 
@@ -10,8 +10,9 @@ the code and update this snapshot.
 
 Validate current behavior against:
 
-- `OLMo-core/src/olmo_core/nn/moe/v2/block.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/model.py`
+- `OLMo-core/src/olmo_core/nn/ddp/block.py`
+- `OLMo-core/src/olmo_core/nn/ddp/model.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_config.py`
 - `OLMo-core/src/olmo_core/train/train_module/transformer/moe_train_module.py`
 - `dev_notes/expert_parallel/forward_paths/moe_block_forward_paths.md`
 
@@ -24,11 +25,15 @@ EP enabled:
   ep_config is not None
   training scripts often use EP_DIM != 1
 
-No-sync EP:
-  block.ep_no_sync=True
+EP path:
+  block.ep.path == sync_1d
+  block.ep.path == no_sync_1d
+  block.ep.path == rowwise_nvshmem
+  block.ep.path == rowwise_tma_ibgda
+  block.ep.path == wave_mega
 
-Rowwise no-sync:
-  block.ep_no_sync_use_rowwise_all_to_all=True
+No-sync EP:
+  block.ep.no_sync is True
 
 Rowwise FP8:
   block.rowwise_fp8 is not None
@@ -36,6 +41,8 @@ Rowwise FP8:
 
 TBO:
   model.tbo=True
+  block.ep.schedule == tbo
+  supported only with path == rowwise_nvshmem
 
 PP:
   pp_config is not None
@@ -67,14 +74,14 @@ schedule or model size was recently tested.
 | Scenario | Precision | EP path | TBO | PP | Symmetric memory | Status | First place to verify |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Local MoE, no EP | BF16 | no EP | No | Yes | none | Current baseline | `no_ep.py`, forward path map |
-| Sync 1D EP | BF16 | non-rowwise sync | No | Yes | none | Current / eval fallback | `ep_sync_1d.py`, `block.py` |
-| Sync 1D EP + TBO | BF16 | non-rowwise sync | Yes | See PP note | none | Current TBO path | `ep_sync_tbo.py`, `model.py` |
-| Legacy no-sync 1D EP | BF16 | non-rowwise no-sync | No | No for PP | Torch symm required | Legacy | `ep_no_sync_1d.py`, OLMo-vs-Torch note |
-| Legacy no-sync 1D EP + TBO | BF16 | non-rowwise no-sync | Yes | No for PP | Torch symm required | Legacy | `ep_no_sync_tbo_1d.py` |
-| No-sync rowwise EP | BF16 | rowwise no-sync | No | Yes | OLMo-owned preferred/current; Torch only as fallback/comparison | Current production no-sync direction | `ep_no_sync_rowwise.py` |
-| No-sync rowwise EP + TBO | BF16 | rowwise no-sync | Yes | Yes | OLMo-owned current | Current | `ep_no_sync_tbo_rowwise.py`, TBO ordering note |
-| No-sync rowwise EP | FP8/MXFP8 | rowwise no-sync | No | Controlled | OLMo-owned current | Controlled | FP8 no-TBO assessment, fused-autograd note |
-| No-sync rowwise EP + TBO | FP8/MXFP8 | rowwise no-sync | Yes | No | OLMo-owned would be required | Fails closed | forward path map, FP8 no-TBO assessment |
+| Sync 1D EP | BF16 | `sync_1d` | No | Yes | none | Current / eval fallback | `ep_sync_1d.py`, `block.py` |
+| Legacy no-sync 1D EP | BF16 | `no_sync_1d` | No | No for PP | Torch symm required | Legacy | `ep_no_sync_1d.py`, OLMo-vs-Torch note |
+| No-sync rowwise EP | BF16 | `rowwise_nvshmem` | No | Yes | OLMo-owned preferred/current; Torch only as fallback/comparison | Current production no-sync direction | `ep_no_sync_rowwise.py` |
+| No-sync rowwise EP + TBO | BF16 | `rowwise_nvshmem` | Yes | Yes | OLMo-owned current | Current | `ep_no_sync_tbo_rowwise.py`, TBO ordering note |
+| TMA/IBGDA rowwise EP | BF16 | `rowwise_tma_ibgda` | No | Experimental | TMA/IBGDA extension + symmetric scratch | Experimental opt-in | `ep_no_sync_tma_ibgda.py`, TMA handoff |
+| Wave/Mega EP | BF16 | `wave_mega` | No | No | OLMo symmetric peer workspaces | Experimental forward-only / no-grad | `ep_wave.py`, HybridEP wave design |
+| Rowwise EP | FP8/MXFP8 | `rowwise_nvshmem` | No | Controlled | OLMo-owned current | Controlled | FP8 no-TBO assessment, fused-autograd note |
+| Rowwise EP + TBO | FP8/MXFP8 | `rowwise_nvshmem` | Yes | No | OLMo-owned would be required | Fails closed | forward path map, FP8 no-TBO assessment |
 | Static CUDA graph rowwise path | BF16 first, FP8 structurally considered | rowwise no-sync | No | No | OLMo-owned | Paused | static CUDA graph progress note |
 
 ## CP Support Snapshot
@@ -93,7 +100,7 @@ dimension.
 | CP + TBO | Ulysses | any EP path | Any | Fails closed | train module validation |
 | CP eval/PPL | Ulysses | any EP path | Any | Not supported | `eval_batch()` validation |
 
-The `OLMoE3-dev-260518-testrun.py` family exposes
+The `OLMoE3-dev-260623-testrun.py` family exposes
 `OLMOE3_TESTRUN_CP_DIM`; `testrun11-nopp-cp2-ep4-bf16-norecompute` is the
 current folded CP+EP launch wrapper.
 
@@ -127,6 +134,12 @@ Important constraints:
   can hang when stages allocate unevenly.
 - Rowwise FP8 TBO is not a "maybe slow" mode. It is intentionally disabled
   until per-lane FP8 q/scale buffer contracts exist.
+- TBO is only a supported EP schedule for `rowwise_nvshmem`; the config rejects
+  `sync_1d`, `no_sync_1d`, `rowwise_tma_ibgda`, and `wave_mega` with TBO.
+- `rowwise_tma_ibgda` is runnable only as an experimental BF16 rowwise
+  transport replacement. It is not the default.
+- `wave_mega` is an experimental BF16 forward-only/no-grad bring-up path. It is
+  not a training backend until backward exists.
 - For CP, prefer Ulysses. Ring CP depends on ring-flash-attn and is not the
   current MoE V2 training target.
 

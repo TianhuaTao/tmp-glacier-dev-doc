@@ -236,7 +236,7 @@ Checkpoint recompute policy:
   falling back to conservative leases.
 - When all local PP model parts are recomputed, the train module passes one
   `_NoSyncSymmSharedPool` through `apply_ep()` so those local stages use one
-  transient scratch set per rank when `ep_no_sync_shared_slots=1`.
+  transient scratch set per rank when `shared_slots=1`.
 
 Prewarm/freeze policy:
 

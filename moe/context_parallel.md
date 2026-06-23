@@ -21,8 +21,8 @@ Related tests and scripts:
 
 ```text
 OLMo-core/src/test/nn/moe/v2_context_parallel_test.py
-OLMo-core/src/scripts/train/OLMoE3-dev-260518-testrun.py
-OLMo-core/src/scripts/train/OLMoE3-dev-260518-testrun11-nopp-cp2-ep4-bf16-norecompute.py
+OLMo-core/src/scripts/train/OLMoE3-dev-260623-testrun.py
+OLMo-core/src/scripts/train/OLMoE3-dev-260623-testrun11-nopp-cp2-ep4-bf16-norecompute.py
 ```
 
 ## Short Answer
@@ -197,7 +197,7 @@ Fails closed or not implemented:
 
 ## Training Script Surface
 
-The `OLMoE3-dev-260518-testrun.py` family has an opt-in CP knob:
+The `OLMoE3-dev-260623-testrun.py` family has an opt-in CP knob:
 
 ```bash
 OLMOE3_TESTRUN_CP_DIM=2
@@ -206,7 +206,7 @@ OLMOE3_TESTRUN_CP_DIM=2
 The current wrapper for folded CP+EP launch testing is:
 
 ```text
-OLMo-core/src/scripts/train/OLMoE3-dev-260518-testrun11-nopp-cp2-ep4-bf16-norecompute.py
+OLMo-core/src/scripts/train/OLMoE3-dev-260623-testrun11-nopp-cp2-ep4-bf16-norecompute.py
 ```
 
 It sets:

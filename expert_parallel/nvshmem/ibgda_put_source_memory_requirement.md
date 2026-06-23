@@ -181,7 +181,7 @@ That avoids `dispatchRowsPutWeighted` entirely for the IBGDA-sensitive path.
 EP. The IBGDA issue is about PUT/GET source or gather scratch visibility, not
 the final combined output tensor. `combine_out` can still be forced symmetric
 with `OLMO_MOE_ROWWISE_SYMM_COMBINE_OUT=1` or the block config knob
-`ep_no_sync_rowwise_symm_combine_out=True`, but the default keeps it as a normal
+`rowwise_symm_combine_out=True`, but the default keeps it as a normal
 CUDA allocation.
 
 The current rowwise symmetric-memory knobs are:

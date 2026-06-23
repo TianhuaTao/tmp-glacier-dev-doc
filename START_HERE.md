@@ -23,8 +23,7 @@ Stop after the mode matrix long enough to identify the run:
 
 ```text
 EP or no EP?
-sync EP or no-sync EP?
-rowwise or legacy 1D?
+EP path: sync_1d, no_sync_1d, rowwise_nvshmem, rowwise_tma_ibgda, or wave_mega?
 BF16 or rowwise FP8?
 TBO on or off?
 PP on or off?
@@ -68,8 +67,11 @@ TBO:
 
 - `dev_notes/expert_parallel/forward_paths/moe_block_forward_paths.md`
 - `dev_notes/expert_parallel/nvshmem/tbo_comm_stream_ordering.md`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_config.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tbo_rowwise.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tbo_1d.py`
+
+TBO is currently supported only with
+`ExpertParallelConfig(path="rowwise_nvshmem", schedule="tbo")`.
 
 Pipeline parallel:
 
@@ -120,8 +122,9 @@ Core orchestration:
 
 Model and forward dispatch:
 
-- `OLMo-core/src/olmo_core/nn/moe/v2/model.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/block.py`
+- `OLMo-core/src/olmo_core/nn/ddp/model.py`
+- `OLMo-core/src/olmo_core/nn/ddp/block.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_config.py`
 
 Forward implementations:
 
@@ -129,9 +132,12 @@ Forward implementations:
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_sync_1d.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_1d.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_rowwise.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/ep_sync_tbo.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tbo_1d.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tma_ibgda.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_wave.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tbo_rowwise.py`
+
+`rowwise_tma_ibgda` is an experimental BF16 rowwise transport path.
+`wave_mega` is an experimental BF16 forward-only/no-grad path.
 
 Distributed plumbing:
 

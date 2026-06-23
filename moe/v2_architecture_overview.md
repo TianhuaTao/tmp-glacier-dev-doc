@@ -1,6 +1,6 @@
 # MoE V2 Architecture Overview
 
-Date: 2026-05-12
+Date: 2026-06-23
 
 Status: current reference.
 
@@ -23,7 +23,7 @@ train script config
   -> MoEFusedV2Transformer
       owns model-level forward, TBO mode, block list, FP8 cache refresh hooks
 
-  -> MoEFusedV2TransformerBlock
+  -> OLMoDDPTransformerBlock
       owns attention + router + shared experts + routed experts
       selects the MoE forward path for normal non-TBO forward
 
@@ -72,10 +72,11 @@ Read the active design note before generalizing the DDP stack beyond
 | --- | --- |
 | Train module | `OLMo-core/src/olmo_core/train/train_module/transformer/moe_train_module.py` |
 | Model | `OLMo-core/src/olmo_core/nn/moe/v2/model.py` |
-| Block | `OLMo-core/src/olmo_core/nn/moe/v2/block.py` |
+| Block | `OLMo-core/src/olmo_core/nn/ddp/block.py`; `OLMo-core/src/olmo_core/nn/moe/v2/block.py` is a compatibility import |
 | Qwen model support | `OLMo-core/src/olmo_core/nn/moe/v2/qwen.py`, `OLMo-core/src/scripts/train/Qwen3-moe-dev-260612.py`, `OLMo-core/src/scripts/convert_qwen3_moe_hf_to_olmo.py` |
 | Nemotron model support | `OLMo-core/src/olmo_core/nn/moe/v2/nemotron.py`, `OLMo-core/src/scripts/train/Nemotron3-nano-moe-dev-260613.py`, `OLMo-core/src/scripts/convert_nemotron3_nano_hf_to_olmo.py` |
-| Forward implementations | `OLMo-core/src/olmo_core/nn/moe/v2/no_ep.py`, `ep_sync_1d.py`, `ep_no_sync_1d.py`, `ep_no_sync_rowwise.py`, `ep_sync_tbo.py`, `ep_no_sync_tbo_1d.py`, `ep_no_sync_tbo_rowwise.py` |
+| EP config | `OLMo-core/src/olmo_core/nn/moe/v2/ep_config.py` |
+| Forward implementations | `OLMo-core/src/olmo_core/nn/moe/v2/no_ep.py`, `ep_sync_1d.py`, `ep_no_sync_1d.py`, `ep_no_sync_rowwise.py`, `ep_no_sync_tma_ibgda.py`, `ep_wave.py`, `ep_no_sync_tbo_rowwise.py` |
 | Experts | `OLMo-core/src/olmo_core/nn/moe/v2/routed_experts.py`, `shared_experts.py` |
 | DDP | `OLMo-core/src/olmo_core/nn/parallel/distributed.py` |
 | Optimizer | `OLMo-core/src/olmo_core/optim/moe_optimizer.py` |
@@ -171,18 +172,25 @@ no routed experts
 routed experts, EP disabled
   -> no-EP local MoE
 
-EP enabled, no-sync disabled or eval mode
+EP enabled, `block.ep.path == "sync_1d"` or eval mode
   -> sync 1D EP
 
-EP enabled, no-sync enabled, rowwise disabled
+EP enabled, `block.ep.path == "no_sync_1d"`
   -> no-sync 1D EP
 
-EP enabled, no-sync enabled, rowwise enabled
-  -> no-sync rowwise EP
+EP enabled, `block.ep.path == "rowwise_nvshmem"`
+  -> rowwise NVSHMEM EP
+
+EP enabled, `block.ep.path == "rowwise_tma_ibgda"`
+  -> experimental BF16 rowwise TMA/IBGDA EP
+
+EP enabled, `block.ep.path == "wave_mega"`
+  -> experimental BF16 forward-only wave/Mega EP
 ```
 
 When model-level TBO is enabled, MoE blocks bypass the normal block
-`forward()` dispatcher and use dedicated TBO functions.
+`forward()` dispatcher and use the dedicated rowwise-NVSHMEM TBO function.
+`ExpertParallelConfig` rejects TBO for all paths except `rowwise_nvshmem`.
 
 Read next:
 
@@ -201,6 +209,13 @@ rowwise dispatch/combine
 
 The legacy no-sync 1D path uses Torch symmetric memory and
 `torch.ops.symm_mem.all_to_all_vdev`.
+
+Two experimental backend paths also exist:
+
+- `rowwise_tma_ibgda`: opt-in BF16 rowwise transport replacement. It is
+  benchmarkable and has smoke coverage, but it is not the default.
+- `wave_mega`: BF16 forward-only/no-grad MegaMoE bring-up path. It is not a
+  training backend until backward exists.
 
 Read next:
 

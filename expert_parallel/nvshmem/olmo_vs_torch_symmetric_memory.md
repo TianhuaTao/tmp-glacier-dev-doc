@@ -66,10 +66,10 @@ else:
 ```
 
 When EP no-sync is enabled, `block.py` also enforces that OLMo-owned symmetric
-memory is only used with the rowwise no-sync path. If
-`OLMO_USE_OWN_SYMM_MEM=1` and `ep_no_sync_use_rowwise_all_to_all=False`, the code
-raises and tells the user to set `OLMO_USE_OWN_SYMM_MEM=0` for the legacy
-`torch.ops.symm_mem.all_to_all_vdev` path.
+memory is only used with rowwise-style paths. If `OLMO_USE_OWN_SYMM_MEM=1` and
+the block uses `path="no_sync_1d"`, the code raises and tells the user to set
+`OLMO_USE_OWN_SYMM_MEM=0` for the legacy `torch.ops.symm_mem.all_to_all_vdev`
+path.
 
 ## OLMo-Owned Backend
 

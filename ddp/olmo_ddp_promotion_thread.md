@@ -529,7 +529,7 @@ Follow-up correction:
 - The rowwise symmetric-memory registration failure was a test ordering issue:
   rowwise mode was toggled after `apply_ep()`, but `apply_ep()` is where the
   OLMo symmetric-memory group is registered. The rowwise test helper now sets
-  `ep_no_sync_use_rowwise_all_to_all=True` before `apply_ep()`.
+  `ExpertParallelConfig(path="rowwise_nvshmem")` before `apply_ep()`.
 
 Launch script DDP wiring update:
 

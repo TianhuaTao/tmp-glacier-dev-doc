@@ -56,8 +56,9 @@ TBO uses two logical lanes:
 - `lane_id=0`
 - `lane_id=1`
 
-The training config uses `ep_no_sync_shared_slots=2` when TBO is enabled. Slot
-selection is:
+The training config uses
+`ExpertParallelConfig(path="rowwise_nvshmem", schedule="tbo", shared_slots=2)`
+when TBO is enabled. Slot selection is:
 
 ```python
 slot_idx = (base_slot + lane_id) % num_slots

@@ -245,7 +245,7 @@ This prevents one tensor from being managed by both the TBO/shared-slot policy
 and the autograd lease policy.
 
 With recompute enabled, rowwise FP8 `dispatch_out_q/scales` can use
-`_NoSyncSymmSharedPool` when `ep_no_sync_share_dispatch_out=True`, because the
+`_NoSyncSymmSharedPool` when `share_dispatch_out=True`, because the
 original checkpointed forward does not preserve those q/scales for a later
 Wgrad. `combine_in_q/scales` are also scratch and can use the same shared pool.
 
@@ -253,7 +253,7 @@ Under PP, each local `MoEFusedV2Transformer` model part used to construct its
 own shared pool. For fully recomputed local PP parts, the train module now
 passes the same `_NoSyncSymmSharedPool` through `apply_ep()` so local stages on
 one rank reuse one scratch set, provided they have the same EP process group and
-`ep_no_sync_shared_slots` value.
+`shared_slots` value.
 
 ## Sizing vs Lifetime
 

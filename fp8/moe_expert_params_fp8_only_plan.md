@@ -1049,7 +1049,7 @@ storage.
     tensors.
   - The rowwise dispatch autograd context releases the lease after dispatch
     backward consumes the routed-expert dgrad.
-  - The first slice leaves `ep_no_sync_share_dispatch_out=True` on the existing
+  - The first slice leaves `share_dispatch_out=True` on the existing
     shared-buffer path, which covers the per-layer recompute configuration.
 - The pool prewarms `OLMO_MOE_ROWWISE_DISPATCH_OUT_LEASE_SLOTS` slots, defaults
   to `1`, grows before `dry_run_done`, and freezes after dry run so real

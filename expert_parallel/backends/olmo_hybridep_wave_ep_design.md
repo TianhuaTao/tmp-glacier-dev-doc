@@ -5,19 +5,22 @@ Compressed: 2026-06-23
 
 ## Status
 
-This is the current canonical design for the next OLMo-owned wave-style expert
-parallel backend.
+This is the current design checkpoint for the next OLMo-owned wave-style expert
+parallel backend. It documents both implemented experimental surfaces and the
+remaining production-training target.
 
 The active OLMo codebase currently has:
 
-- `combined_forward_ep_wave` as a forward-only BF16 bring-up path under
+- `combined_forward_ep_wave` / `path="wave_mega"` as an experimental
+  forward-only BF16 bring-up path under
   `torch.no_grad()`. For the standard shape (`EP=4`, 32 experts, 8 local
   experts/rank, `top_k=4`, `tokens/rank<=16384`, BF16 16-aligned
   hidden/intermediate), it calls the OLMo-owned standard EP peer-group
   megakernel over real symmetric peer workspaces. Unsupported shapes fail
   closed by default; the old rowwise-shell local-UMMA fallback is available
   only with `OLMO_EP_WAVE_ALLOW_ROWWISE_FALLBACK=1` for legacy debugging. It
-  deliberately raises under grad-enabled execution until wave backward exists.
+  deliberately raises under grad-enabled execution until wave backward exists,
+  and it is not the default training backend.
 - `rowwise_bf16_mega_moe_forward_persistent` as a constrained CUDA BF16
   single-rank/local-expert forward body. It route-packs, runs local UMMA expert
   compute, scatters gathered top-k routes, and weighted-combines into
@@ -88,7 +91,7 @@ The active OLMo codebase currently has:
     for W1-style K-major B layout (`A[M,K] @ B[N,K]^T`);
   - exact-parity 128x128x64 BF16 TMA -> UMMA -> TMEM -> global-output tile
     for W2-style MN-major B layout (`A[M,K] @ B[K,N]`).
-- A separate TMA/IBGDA transport contract under
+- A separate experimental TMA/IBGDA rowwise transport contract under
   `olmo_core/kernels/cuda/olmo_bf16_tma_ibgda_ep/` plus Python layout planning
   under `olmo_core/nn/moe/v2/tma_ibgda/`:
   - 32-byte `RouteRecord`;
@@ -102,6 +105,9 @@ The active OLMo codebase currently has:
     windows;
   - BF16 gather plus top-k weighted combine from payload windows;
   - parity against the TMA/IBGDA Python reference semantics.
+  This backs the opt-in `path="rowwise_tma_ibgda"` backend; production guidance
+  remains `path="rowwise_nvshmem"` until target-shape profiling justifies a
+  switch.
 - Rowwise EP as the correctness and performance baseline.
 - A compiled F1/F2 forward plan for the standard shape:
   - F1: route dispatch + W1/up-gate GroupGEMM;
@@ -224,13 +230,14 @@ regions with limited same-batch overlap.
 
 ## Architecture Target
 
-The production path should expose one OLMo block-level API:
+The production path should expose one OLMo block-level API through
+`ExpertParallelConfig`:
 
 ```python
-ep_no_sync=True
-ep_no_sync_use_rowwise_all_to_all=True
-ep_no_sync_use_wave=True
-ep_no_sync_wave_use_bf16_persistent_mega_forward=True
+ExpertParallelConfig(
+    path=ExpertParallelPath.wave_mega,
+    wave_use_bf16_persistent_mega_forward=True,
+)
 ```
 
 Internally, the fused kernel should own:

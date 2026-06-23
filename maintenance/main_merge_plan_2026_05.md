@@ -494,7 +494,8 @@ python -c "from olmo_core.kernels import grouped_mm, scaled_grouped_mm"
 - 2026-05-18: Created merge commit `9f1ac1891` on branch
   `merge/main-into-olmoe-v2-2026-05-18`. This commit is ready for code review
   and environment-backed validation.
-- 2026-05-18: First local smoke against `OLMoE3-dev-260518-testrun.py` found
+- Historical 2026-05-18 merge note: first local smoke against the old
+  `OLMoE3-dev-260518-testrun.py` found
   environment drift (`dataclass-extensions` missing, Beaker client too old) and
   several merge compatibility issues. Installed `dataclass-extensions==0.5.0`,
   `beaker-py==2.6.0`, and `beaker-gantry==3.7.0` in the active conda env.
