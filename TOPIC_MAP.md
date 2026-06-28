@@ -1,6 +1,6 @@
 # Dev Notes Topic Map
 
-Last updated: 2026-06-23
+Last updated: 2026-06-28
 
 This map is the catalog for `/workspace/dev_notes`. If you are debugging MoE V2
 for the first time, start with `START_HERE.md`, then use this map as the index.
@@ -37,6 +37,7 @@ Folder: `maintenance/`
 | Topic | Status | Read when |
 | --- | --- | --- |
 | [Merge main into MoE branch plan](maintenance/main_merge_plan_2026_05.md) | Active design | Planning the `origin/main` into `tianhua/olmoe-dev-v2` integration, expected conflicts, breakage risks, and verification order before doing the actual merge. |
+| [LC FA4 intra-doc attention workload imbalance](maintenance/lc_fa4_intra_doc_attention_workload_imbalance.md) | Current assessment / benchmark result | Investigating long-context rank power imbalance from packed document-length variation under FA4 intra-document masking, including the 64k benchmark result and rerun commands. |
 
 ## MoE V2
 
