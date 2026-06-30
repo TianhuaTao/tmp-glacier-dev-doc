@@ -19,8 +19,7 @@ The main code entry points are:
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_sync_1d.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_1d.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_rowwise.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tma_ibgda.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/ep_wave.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_rowwise_wave.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tbo_rowwise.py`
 
 `OLMo-core/src/olmo_core/nn/moe/v2/block.py` is now a compatibility import for
@@ -71,10 +70,8 @@ if no routed experts:
 else if EP is disabled:
   combined_forward_no_ep()
 else if block.ep.no_sync and training:
-  if block.ep.path == wave_mega:
-    combined_forward_ep_wave()
-  else if block.ep.path == rowwise_tma_ibgda:
-    combined_forward_ep_no_sync_tma_ibgda()
+  if block.ep.path == rowwise_wave:
+    combined_forward_ep_no_sync_rowwise_wave()
   else if block.ep.path == rowwise_nvshmem:
     combined_forward_ep_no_sync_rowwise()
   else if block.ep.path == no_sync_1d:
@@ -89,8 +86,8 @@ Two details matter:
   synced 1D EP because no-sync can freeze when ranks see different token counts.
 - `no_sync_2d_removed` is not a real path. The config raises and says the 2D
   all-to-all path was removed.
-- `rowwise_tma_ibgda` and `wave_mega` are experimental opt-in paths. They are
-  intentionally not defaults.
+- `rowwise_wave` is the live Python-level expert-major wave backend. The old
+  OLMo-owned MegaMoE megakernel path was removed from live code.
 
 ## Path Summary
 
@@ -101,8 +98,7 @@ Two details matter:
 | Sync 1D EP | `ep_enabled=True` and `block.ep.path == "sync_1d"`, or eval mode | `ep_sync_1d.py` | token-count all-to-all, variable-size token all-to-all, reverse all-to-all | Correctness baseline and eval-safe path. Uses host-side split sizes when required by the all-to-all implementation. |
 | No-sync 1D EP | `block.ep.path == "no_sync_1d"`, training | `ep_no_sync_1d.py` | symmetric-memory vdev dispatch/combine with fixed rank capacity | Legacy no-sync path. TBO is removed for this path. |
 | Rowwise NVSHMEM EP | `block.ep.path == "rowwise_nvshmem"`, training | `ep_no_sync_rowwise.py` | rowwise NVSHMEM dispatch/combine | Current production no-sync direction. Supports bf16 payloads and the rowwise FP8 no-TBO subpath. |
-| Rowwise TMA/IBGDA EP | `block.ep.path == "rowwise_tma_ibgda"`, training | `ep_no_sync_tma_ibgda.py` | experimental TMA/IBGDA rowwise dispatch/combine | BF16-only experimental transport replacement. Not the default; TBO and FP8 reject. |
-| Wave/Mega EP | `block.ep.path == "wave_mega"`, training flag set but run under `torch.no_grad()` | `ep_wave.py` | experimental BF16 MegaMoE peer-group forward | Forward-only/no-grad bring-up path. Not a training backend until backward exists. |
+| Rowwise wave EP | `block.ep.path == "rowwise_wave"`, training | `ep_no_sync_rowwise_wave.py` | Python-level expert-major waves over rowwise NVSHMEM dispatch/combine | Controlled experimental wave scheduling path. Not the removed MegaMoE megakernel. |
 | Rowwise NVSHMEM EP + TBO | `model.tbo=True`, `block.ep.path == "rowwise_nvshmem"`, `block.ep.schedule == "tbo"` | `ep_no_sync_tbo_rowwise.py` | staged rowwise NVSHMEM dispatch/combine | Uses one EP-group comm stream for rowwise collectives and per-lane slots. Rowwise FP8 is not implemented for TBO. |
 
 ## No-EP Path
@@ -300,8 +296,7 @@ Use these names in notes and PRs:
 - `sync 1D EP`: token-count sync plus variable-size all-to-all.
 - `no-sync 1D EP`: legacy symmetric-memory vdev dispatch/combine.
 - `rowwise NVSHMEM EP`: production rowwise NVSHMEM dispatch/combine.
-- `rowwise TMA/IBGDA EP`: experimental BF16 rowwise transport replacement.
-- `wave/Mega EP`: experimental BF16 forward-only/no-grad MegaMoE path.
+- `rowwise wave EP`: Python-level expert-major rowwise wave scheduling.
 - `rowwise NVSHMEM EP + TBO`: staged rowwise no-sync TBO path.
 - `rowwise FP8`: FP8 payload/compute subpath of no-sync rowwise EP, not a
   separate top-level block dispatcher.

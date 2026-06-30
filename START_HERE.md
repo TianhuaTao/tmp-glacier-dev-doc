@@ -23,7 +23,7 @@ Stop after the mode matrix long enough to identify the run:
 
 ```text
 EP or no EP?
-EP path: sync_1d, no_sync_1d, rowwise_nvshmem, rowwise_tma_ibgda, or wave_mega?
+EP path: sync_1d, no_sync_1d, rowwise_nvshmem, or rowwise_wave?
 BF16 or rowwise FP8?
 TBO on or off?
 PP on or off?
@@ -132,12 +132,12 @@ Forward implementations:
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_sync_1d.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_1d.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_rowwise.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tma_ibgda.py`
-- `OLMo-core/src/olmo_core/nn/moe/v2/ep_wave.py`
+- `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_rowwise_wave.py`
 - `OLMo-core/src/olmo_core/nn/moe/v2/ep_no_sync_tbo_rowwise.py`
 
-`rowwise_tma_ibgda` is an experimental BF16 rowwise transport path.
-`wave_mega` is an experimental BF16 forward-only/no-grad path.
+`rowwise_wave` is the Python-level expert-major wave backend. It is distinct
+from the removed OLMo-owned MegaMoE megakernel experiment, whose notes now live
+only as history under `tasks/archived/`.
 
 Distributed plumbing:
 

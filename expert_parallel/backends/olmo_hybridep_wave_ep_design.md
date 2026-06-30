@@ -5,11 +5,18 @@ Compressed: 2026-06-23
 
 ## Status
 
-This is the current design checkpoint for the next OLMo-owned wave-style expert
-parallel backend. It documents both implemented experimental surfaces and the
-remaining production-training target.
+Historical design checkpoint. The OLMo-owned BF16 MegaMoE / `wave_mega`
+megakernel path described below was removed from the live code after the June
+2026 investigation concluded it was too large and risky to productionize now.
 
-The active OLMo codebase currently has:
+Current wave work should use:
+
+- `rowwise_wave` for the Python-level expert-major rowwise wave backend;
+- `deepep_v2_wave` in `wave_ep_moe_bench.py` for standalone DeepEP V2
+  wave/overlap experiments.
+
+The rest of this note is preserved as historical context for the abandoned
+megakernel attempt. At the time of that experiment, the OLMo codebase had:
 
 - `combined_forward_ep_wave` / `path="wave_mega"` as an experimental
   forward-only BF16 bring-up path under

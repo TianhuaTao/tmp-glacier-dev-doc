@@ -76,7 +76,7 @@ Read the active design note before generalizing the DDP stack beyond
 | Qwen model support | `OLMo-core/src/olmo_core/nn/moe/v2/qwen.py`, `OLMo-core/src/scripts/train/Qwen3-moe-dev-260612.py`, `OLMo-core/src/scripts/convert_qwen3_moe_hf_to_olmo.py` |
 | Nemotron model support | `OLMo-core/src/olmo_core/nn/moe/v2/nemotron.py`, `OLMo-core/src/scripts/train/Nemotron3-nano-moe-dev-260613.py`, `OLMo-core/src/scripts/convert_nemotron3_nano_hf_to_olmo.py` |
 | EP config | `OLMo-core/src/olmo_core/nn/moe/v2/ep_config.py` |
-| Forward implementations | `OLMo-core/src/olmo_core/nn/moe/v2/no_ep.py`, `ep_sync_1d.py`, `ep_no_sync_1d.py`, `ep_no_sync_rowwise.py`, `ep_no_sync_tma_ibgda.py`, `ep_wave.py`, `ep_no_sync_tbo_rowwise.py` |
+| Forward implementations | `OLMo-core/src/olmo_core/nn/moe/v2/no_ep.py`, `ep_sync_1d.py`, `ep_no_sync_1d.py`, `ep_no_sync_rowwise.py`, `ep_no_sync_rowwise_wave.py`, `ep_no_sync_tbo_rowwise.py` |
 | Experts | `OLMo-core/src/olmo_core/nn/moe/v2/routed_experts.py`, `shared_experts.py` |
 | DDP | `OLMo-core/src/olmo_core/nn/parallel/distributed.py` |
 | Optimizer | `OLMo-core/src/olmo_core/optim/moe_optimizer.py` |
@@ -181,11 +181,8 @@ EP enabled, `block.ep.path == "no_sync_1d"`
 EP enabled, `block.ep.path == "rowwise_nvshmem"`
   -> rowwise NVSHMEM EP
 
-EP enabled, `block.ep.path == "rowwise_tma_ibgda"`
-  -> experimental BF16 rowwise TMA/IBGDA EP
-
-EP enabled, `block.ep.path == "wave_mega"`
-  -> experimental BF16 forward-only wave/Mega EP
+EP enabled, `block.ep.path == "rowwise_wave"`
+  -> Python-level expert-major rowwise wave EP
 ```
 
 When model-level TBO is enabled, MoE blocks bypass the normal block
@@ -210,12 +207,10 @@ rowwise dispatch/combine
 The legacy no-sync 1D path uses Torch symmetric memory and
 `torch.ops.symm_mem.all_to_all_vdev`.
 
-Two experimental backend paths also exist:
-
-- `rowwise_tma_ibgda`: opt-in BF16 rowwise transport replacement. It is
-  benchmarkable and has smoke coverage, but it is not the default.
-- `wave_mega`: BF16 forward-only/no-grad MegaMoE bring-up path. It is not a
-  training backend until backward exists.
+`rowwise_wave` is the live Python-level wave backend. It should not be confused
+with the removed OLMo-owned MegaMoE megakernel experiment. Standalone
+`deepep_v2_wave` benchmark code exists for DeepEP V2 wave/overlap experiments,
+but it is not an `ExpertParallelPath` value.
 
 Read next:
 

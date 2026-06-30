@@ -1,6 +1,6 @@
 # MoE V2 Supported-Mode Snapshot
 
-Date: 2026-06-23
+Date: 2026-06-30
 
 ## Status
 
@@ -29,8 +29,7 @@ EP path:
   block.ep.path == sync_1d
   block.ep.path == no_sync_1d
   block.ep.path == rowwise_nvshmem
-  block.ep.path == rowwise_tma_ibgda
-  block.ep.path == wave_mega
+  block.ep.path == rowwise_wave
 
 No-sync EP:
   block.ep.no_sync is True
@@ -78,8 +77,7 @@ schedule or model size was recently tested.
 | Legacy no-sync 1D EP | BF16 | `no_sync_1d` | No | No for PP | Torch symm required | Legacy | `ep_no_sync_1d.py`, OLMo-vs-Torch note |
 | No-sync rowwise EP | BF16 | `rowwise_nvshmem` | No | Yes | OLMo-owned preferred/current; Torch only as fallback/comparison | Current production no-sync direction | `ep_no_sync_rowwise.py` |
 | No-sync rowwise EP + TBO | BF16 | `rowwise_nvshmem` | Yes | Yes | OLMo-owned current | Current | `ep_no_sync_tbo_rowwise.py`, TBO ordering note |
-| TMA/IBGDA rowwise EP | BF16 | `rowwise_tma_ibgda` | No | Experimental | TMA/IBGDA extension + symmetric scratch | Experimental opt-in | `ep_no_sync_tma_ibgda.py`, TMA handoff |
-| Wave/Mega EP | BF16 | `wave_mega` | No | No | OLMo symmetric peer workspaces | Experimental forward-only / no-grad | `ep_wave.py`, HybridEP wave design |
+| Rowwise wave EP | BF16 | `rowwise_wave` | No | Controlled | OLMo-owned current | Python-level expert-major wave scheduling over rowwise NVSHMEM | `ep_no_sync_rowwise_wave.py` |
 | Rowwise EP | FP8/MXFP8 | `rowwise_nvshmem` | No | Controlled | OLMo-owned current | Controlled | FP8 no-TBO assessment, fused-autograd note |
 | Rowwise EP + TBO | FP8/MXFP8 | `rowwise_nvshmem` | Yes | No | OLMo-owned would be required | Fails closed | forward path map, FP8 no-TBO assessment |
 | Static CUDA graph rowwise path | BF16 first, FP8 structurally considered | rowwise no-sync | No | No | OLMo-owned | Paused | static CUDA graph progress note |
@@ -135,11 +133,10 @@ Important constraints:
 - Rowwise FP8 TBO is not a "maybe slow" mode. It is intentionally disabled
   until per-lane FP8 q/scale buffer contracts exist.
 - TBO is only a supported EP schedule for `rowwise_nvshmem`; the config rejects
-  `sync_1d`, `no_sync_1d`, `rowwise_tma_ibgda`, and `wave_mega` with TBO.
-- `rowwise_tma_ibgda` is runnable only as an experimental BF16 rowwise
-  transport replacement. It is not the default.
-- `wave_mega` is an experimental BF16 forward-only/no-grad bring-up path. It is
-  not a training backend until backward exists.
+  `sync_1d`, `no_sync_1d`, and `rowwise_wave` with TBO.
+- The old OLMo-owned `wave_mega` MegaMoE megakernel path and the experimental
+  `rowwise_tma_ibgda` transport were removed from the live code. Historical
+  notes remain in archived task docs.
 - For CP, prefer Ulysses. Ring CP depends on ring-flash-attn and is not the
   current MoE V2 training target.
 
