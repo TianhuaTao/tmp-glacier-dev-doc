@@ -440,6 +440,101 @@ Result: completed, `ms/iter(max_rank)=1.103`. A medium repeated run with
 debug WMMA tile body. Full standard-shape throughput should wait for the
 production TMA/UMMA scheduler body.
 
+Continuation checkpoint on 2026-06-24:
+
+```bash
+PYTHONPATH=src python -m py_compile \
+  src/olmo_core/nn/moe/v2/ep_wave.py \
+  src/scripts/train/wave_ep_moe_bench.py \
+  src/test/nn/moe/v2_block_no_sync_test.py
+```
+
+Result: passed.
+
+```bash
+PYTHONPATH=src pytest -q \
+  src/test/nn/moe/v2_block_no_sync_test.py::test_v2_ep_wave_has_no_cuda_synchronization_calls \
+  src/test/nn/moe/v2_block_no_sync_test.py::test_v2_ep_wave_has_no_deepep_runtime_dependency
+```
+
+Result: `2 passed`.
+
+The 4-rank peer-group correctness/audit gate was rerun on GPUs 0-3:
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3 PYTHONPATH=src OLMO_USE_OWN_SYMM_MEM=1 \
+  timeout -k 30s 360s pytest -q \
+  src/test/nn/moe/v2_block_no_sync_test.py::test_v2_ep_wave_bf16_standard_ep_peer_group_forward_matches_torch \
+  src/test/nn/moe/v2_block_no_sync_test.py::test_v2_ep_wave_standard_peer_group_forward_matches_rowwise_forward \
+  src/test/nn/moe/v2_block_no_sync_test.py::test_v2_ep_wave_has_no_cuda_synchronization_calls \
+  src/test/nn/moe/v2_block_no_sync_test.py::test_v2_ep_wave_has_no_deepep_runtime_dependency
+```
+
+Result: `4 passed`.
+
+Tiny peer-group benchmark smokes also pass:
+
+- `standard_ep_mega_peer_group`, `tokens=16`, `d_model=16`,
+  `hidden=16`: `ms/iter(max_rank)=1.432`;
+- model-facing `wave`, `tokens=8`, `d_model=16`, `hidden=16`,
+  with the benchmark's deterministic EP-balanced wave router:
+  `ms/iter(max_rank)=1.209`.
+
+The model-facing tiny wave command with the benchmark's default uniform router
+timed out at 180s before this router fix, because that route distribution can
+leave destination expert shards empty for tiny shapes. `wave_ep_moe_bench.py`
+now installs a deterministic EP-balanced router for `--modes wave` unless
+`--random-routing` is requested. The next milestone remains a forward-only
+standard-shape proof: the real peer-group `wave_mega` path should pass
+correctness without fallback and then produce a clean profile showing a
+plausible path to beating the rowwise EP4 forward baseline.
+
+Standard-shape checkpoint on 2026-06-24:
+
+- non-UMMA peer-group debug body:
+  `standard_ep_mega_peer_group`, `tokens=16384`, `d_model=4096`,
+  `hidden=4096`: `ms/iter(max_rank)=314766.688`;
+- peer-group UMMA branch:
+  `standard_ep_mega_peer_group_umma`, same shape:
+  `ms/iter(max_rank)=3356.135`;
+- model-facing `wave` after auto-selecting UMMA for 128-aligned shapes:
+  same shape, `warmup=1`, `iters=2`:
+  `ms/iter(max_rank)=3383.077`;
+- warmed rowwise baseline in the same shell:
+  same shape, `warmup=2`, `iters=3`:
+  `ms/iter(max_rank)=7.471`.
+
+This proves the model-facing path reaches the target shape and uses the faster
+UMMA wrapper, but it also proves the current UMMA body is still a debug body.
+The tile function launches one CTA per 128x128 tile and loops serially over the
+full K dimension; the megakernel also still performs large debug clears/copies.
+The next performance milestone is a production persistent TMA/UMMA scheduler
+and tile body, not another Python-level pipeline or router tweak.
+
+Follow-up cleanup on 2026-06-24 removed some debug hygiene from the UMMA
+measurement path:
+
+- skip large full-buffer data clears in the UMMA megakernel path;
+- skip pre-TMA shared-memory tile clears when the K/N tile is full, while
+  preserving partial-tile clears and post-TMA row-tail masking.
+
+Validation:
+
+- extension rebuild passed;
+- small peer-group UMMA-vs-WMMA parity still had `max_abs=0`;
+- source audits still passed.
+
+Updated standard-shape numbers:
+
+- kernel-only `standard_ep_mega_peer_group_umma`, `warmup=1`, `iters=2`:
+  `ms/iter(max_rank)=2575.939`;
+- model-facing `wave`, `warmup=1`, `iters=2`:
+  `ms/iter(max_rank)=2606.071`.
+
+This confirms the clear-skip work removes real overhead but does not change the
+next bottleneck: the UMMA tile body still serializes the full K loop inside one
+CTA per 128x128 output tile.
+
 Primary command shape:
 
 ```bash
@@ -636,3 +731,58 @@ rowwise/no-EP correctness baselines
 no external DeepEP dependency
 no Python wave pipelining
 ```
+
+## 2026-06-28 DeepEP V2 Wave Evidence
+
+The DeepEP V2/Gin wave experiment is a useful external-reference probe for this
+design. It confirms that stream-level wave pipelining can produce real overlap,
+but also shows why that is not enough for the production OLMo-owned path.
+
+Experiment summary:
+
+```text
+backend: DeepEP V2 ElasticBuffer / Gin
+shape:   EP=16, experts=128, top_k=8,
+         tokens/rank=16384, d=8192, hidden=8192,
+         BF16 forward_backward, weighting=swiglu
+wave:    4 waves, expand_static, overlap enabled
+```
+
+SM sweep results:
+
+```text
+SM   no-wave ms/iter   wave ms/iter
+4    223.644           241.820
+6    194.843           200.943
+16   164.972           181.638
+32   155.014           172.792
+64   155.632           171.959
+```
+
+The current nodes expose mostly ConnectX-8-class 800 Gb/s HCAs in the selected
+HCA list, with some ConnectX-7-class devices also present. DeepEP README's
+published SM guidance is therefore a useful anchor, but not an exact target:
+the closest documented topology is `EP 8 x 2`, while our hardware and workload
+are CX-8-heavy, BF16, 8192 hidden, and fwd+bwd.
+
+The important result is not the exact best SM count. It is that the wave path is
+slower at every matched SM point. Nsight Systems summaries show the wave profile
+spends materially more aggregate time in grouped GEMM families than no-wave.
+That likely comes from both:
+
+- splitting each expert GEMM phase into four smaller wave GEMMs;
+- running DeepEP dispatch/combine/copy/reduce epilogue kernels concurrently
+  with tensor-core GEMMs as independent CUDA kernels.
+
+This reinforces the design rule already stated in this note: production wave EP
+should not be a Python- or stream-scheduled sequence of independent kernels.
+Useful overlap probably requires megakernel or persistent-kernel control over:
+
+- SM role partitioning;
+- queue/progress ownership;
+- dispatch/compute/combine buffer lifetimes;
+- when copy/reduce epilogues are allowed to run relative to GEMM tiles.
+
+The DeepEP experiment should remain as a benchmark/reference path, but the
+OLMo-owned production direction still points toward fused F1/F2-style kernels
+with explicit resource scheduling rather than naive stream overlap.
