@@ -343,3 +343,189 @@ nvshmemx_putmem_warp / nvshmemx_getmem_warp
 Then ask whether you are in forward or backward. That decides whether the
 logical operation and transport direction should match or cross.
 
+## Inter-Node Diagnostic: Regular Rowwise Combine GET
+
+Date: 2026-06-24
+
+On a 2-node / 16-GPU EP=16 smoke with 128 total experts, BF16 regular
+rowwise forward can return from the Python MoE wrapper on all ranks while
+leaving queued CUDA work that does not complete promptly at the next benchmark
+synchronization point.
+
+Observed tiny diagnostic shape:
+
+```text
+tokens/rank=512
+d_model=6144
+hidden=6144
+num_experts=128
+top_k=8
+rowwise_nblocks=32
+pass=forward
+```
+
+With `OLMO_ROWWISE_STAGE_DEBUG=1`, all ranks printed:
+
+```text
+rowwise:dispatch-exit
+rowwise:experts-exit
+rowwise:combine-exit
+rowwise:exit
+```
+
+The run then failed to print `BENCH` before a 90s wrapper timeout. The next
+benchmark step is a CUDA/event synchronization, so the pending work is queued
+inside or after regular rowwise combine. The code path is:
+
+```text
+_RowwiseCombineWeightedAutograd.forward
+  -> rowwise_combine_get
+     -> gatherRowsGet<true>     # NVSHMEM GET into [N, K, D]
+     -> combineRowsReduceKernel # local weighted reduce into [N, D]
+```
+
+This is different from the rowwise-wave forward path, which uses wave-local
+combine PUT into route windows followed by a final reduce. The large
+rowwise-wave forward run on the same two nodes completed cleanly at:
+
+```text
+tokens/rank=16384
+d_model=6144
+hidden=6144
+num_experts=128
+top_k=8
+waves=4
+rowwise_nblocks=32
+host_ms/iter(max_rank)=52.178
+```
+
+Treat regular rowwise GET-combine over IB as unresolved until this queued-work
+stall is explained. It is not evidence that the wave PUT-combine path is broken.
+
+Follow-up A/B in the same environment:
+
+- Added forward-only ablation `OLMO_MOE_ROWWISE_COMBINE_PUT=1` for regular
+  rowwise BF16 no-wave. It reuses the source-side route maps, builds compact
+  inverse route metadata with `num_waves=1`, runs `rowwise_combine_put`, and
+  reduces the gathered route buffer locally.
+- Local correctness with `test_v2_ep_no_sync_rowwise_matches_synced` passed
+  with the ablation enabled.
+- EP=16 / 128-expert / 512-token two-node smoke completed:
+
+```text
+host_ms/iter(max_rank)=5.175
+```
+
+- The identical command without `OLMO_MOE_ROWWISE_COMBINE_PUT=1` wedged again
+  and produced no `BENCH` line before cleanup.
+- EP=16 / 128-expert / 16k-token two-node regular rowwise with PUT-combine
+  completed:
+
+```text
+tokens/rank=16384
+d_model=6144
+hidden=6144
+top_k=8
+rowwise_nblocks=32
+host_ms/iter(max_rank)=55.012
+```
+
+This makes the regular-rowwise IB failure much narrower: dispatch, route build,
+expert compute, and PUT-based combine all work. The unresolved failure is the
+default regular forward combine GET path.
+
+## Isolated NVSHMEM GET Smoke
+
+Date: 2026-06-24
+
+Added a standalone script that bypasses MoE routing/expert code and calls the
+rowwise C++/CUDA wrappers directly:
+
+```text
+OLMo-core/src/scripts/train/debug/rowwise_nvshmem_get_smoke.py
+```
+
+Launcher for the 2-node environment:
+
+```text
+tasks/june24/scratch/run_rowwise_nvshmem_get_smoke_node.sh
+```
+
+This script allocates one symmetric BF16 `expert_out`, fills it with a
+rank-coded value, builds synthetic `src_ranks/src_rows`, and calls either:
+
+```text
+rowwise_gather_get
+rowwise_combine_get
+rowwise_combine_get_fused
+```
+
+It has peer patterns for separating same-PE, same-node, and cross-node access:
+
+```text
+self
+local_node
+remote_node
+all_to_all
+```
+
+Results on the same 2-node / 16-GPU environment:
+
+| Mode | Peer pattern | Result |
+| --- | --- | --- |
+| `gather_get` | `self` | pass, `host_ms/iter(max_rank)=0.393`, `max_err=0` |
+| `gather_get` | single-node `all_to_all` on 8 GPUs | pass, `host_ms/iter(max_rank)=0.369`, `max_err=0` |
+| `gather_get` | 2-node `local_node` | pass, `host_ms/iter(max_rank)=0.324`, `max_err=0` |
+| `gather_get` | 2-node `remote_node` | timeout at `torch.cuda.synchronize()` after GET launch |
+| `gather_get` | 2-node `remote_node`, `NVSHMEM_DISABLE_CUDA_VMM=1` | timeout at `torch.cuda.synchronize()` after GET launch |
+| `combine_get` | 2-node `local_node` | pass, `host_ms/iter(max_rank)=0.319`, `max_err=0` |
+| `combine_get` | 2-node `remote_node` | timeout at `torch.cuda.synchronize()` after GET launch |
+
+Small reproduced shape:
+
+```text
+rows=16
+expert_rows=32
+dim=128
+top_k=8
+nblocks=4
+warmup=1
+iters=1
+```
+
+The debug markers show:
+
+```text
+after expert_out rendezvous
+after route tensors
+before rowwise_gather_get / before combine_get
+after rowwise_gather_get launch / after combine_get launch
+before post-warmup cuda synchronize
+```
+
+The timeout interrupts ranks inside:
+
+```text
+torch.cuda.synchronize()
+```
+
+Conclusion: this is a minimal NVSHMEM GET completion failure for cross-node
+remote PEs in our rowwise kernels. It is not caused by MoE expert compute, route
+construction, full-size buffers, or the regular rowwise Python component.
+Intra-node/NVLink GET with the same 16-rank setup passes when routes stay inside
+each node.
+
+Potentially relevant NVSHMEM docs / public notes:
+
+- NVSHMEM symmetric objects are addressed by symmetric address plus PE and are
+  translated to the remote PE's corresponding object:
+  https://docs.nvidia.com/nvshmem/api/using.html
+- Collectives on a team must be called by all PEs in that team concurrently:
+  https://docs.nvidia.com/nvshmem/api/gen/api/collectives.html
+- RMA ordering/completion is controlled by the NVSHMEM fence/quiet family:
+  https://docs.nvidia.com/nvshmem/api/gen/api/ordering.html
+- TMA support keeps the same put/get APIs and is selected by policy/topology:
+  https://docs.nvidia.com/nvshmem/api/tma.html
+- NVIDIA forum thread notes a CUDA VMM workaround for one NVSHMEM symmetric-heap
+  performance/behavior issue, but it did not fix this GET hang in our smoke:
+  https://forums.developer.nvidia.com/t/potential-nvshmem-allocated-memory-performance-issue/275416

@@ -64,6 +64,28 @@ For a fixed 64k token total:
 This means rank-local document-length distribution can create rank-local FA4
 attention runtime differences even when every rank has exactly 64k tokens.
 
+## Related Work
+
+Section 6.4.2, "Dynamic Context Parallelism for Packed Sequences", of
+arXiv:2603.07685 describes the same root issue for packed sequence training:
+fixed total tokens per packed sample do not imply fixed attention compute,
+because compute depends on the sub-sequence length distribution.
+
+The paper's proposed Dynamic Context Parallelism is a CP-aware mitigation rather
+than just the observation. It dynamically chooses effective context-parallel
+degree for packed samples, so shorter/easier packed samples avoid paying
+unnecessary CP communication while longer packed samples can still use more CP.
+
+This note's benchmark isolates the local FA4 attention part without context
+parallelism. It validates the same packed-document workload mechanism, but does
+not evaluate the paper's Dynamic-CP scheduling policy.
+
+Reference:
+
+```text
+https://arxiv.org/abs/2603.07685
+```
+
 ## Benchmark
 
 Benchmark script:
