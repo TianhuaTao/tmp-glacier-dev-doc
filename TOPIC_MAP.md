@@ -1,6 +1,6 @@
 # Dev Notes Topic Map
 
-Last updated: 2026-06-28
+Last updated: 2026-07-02
 
 This map is the catalog for `/workspace/dev_notes`. If you are debugging MoE V2
 for the first time, start with `START_HERE.md`, then use this map as the index.
@@ -116,7 +116,8 @@ Folder: `expert_parallel/`
 | [TBO comm stream ordering](expert_parallel/nvshmem/tbo_comm_stream_ordering.md) | Fix note | Debugging rowwise EP two-batch-overlap ordering or NVSHMEM stream selection. |
 | [NVSHMEM bootstrap world and teams](expert_parallel/nvshmem/bootstrap_world_and_teams.md) | Reference | Debugging NVSHMEM initialization, teams, process-group assumptions, or allocation-sequence padding. |
 | [IBGDA PUT source memory requirement](expert_parallel/nvshmem/ibgda_put_source_memory_requirement.md) | Reference / repro | Debugging cross-node NVSHMEM IBGDA hangs or source-memory visibility. |
-| [Static CUDA graph progress](expert_parallel/cudagraph/static_cudagraph_progress.md) | Paused investigation | Reviewing why static-shape EP no-sync rowwise CUDA graph replay is not currently worth pursuing, especially under PP. |
+| [CUDA Graphs for a training runtime](expert_parallel/cudagraph/cuda_graphs_training_design_note.md) | Active design / current reference | Designing the next CUDA Graph direction after the failed static rowwise path: graph-aware runtime ownership, static buffers, graph pools, microbatch slots, forward/backward capture, and PP schedule liveness. |
+| [Static CUDA graph progress](expert_parallel/cudagraph/static_cudagraph_progress.md) | Historical / paused investigation | Reviewing the older failed static-shape EP no-sync rowwise CUDA graph path, especially why PP activation lifetimes made the narrow static-slot approach too risky and copy-heavy. |
 
 ## Pipeline Parallel
 
