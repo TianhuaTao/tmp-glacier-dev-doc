@@ -1,6 +1,6 @@
 # Dev Notes Topic Map
 
-Last updated: 2026-07-02
+Last updated: 2026-07-03
 
 This map is the catalog for `/workspace/dev_notes`. If you are debugging MoE V2
 for the first time, start with `START_HERE.md`, then use this map as the index.
@@ -50,6 +50,7 @@ Folder: `moe/`
 | [MoE V2 train module orchestration](moe/train_module_orchestration.md) | Current reference | Understanding what `MoEV2TransformerTrainModule` owns: mesh construction, setup order, PP schedule attachment, prewarm, train/eval loops, optimizer calls, and checkpoint hooks. |
 | [MoE global load balancing loss](moe/global_load_balancing_loss.md) | Active design | Designing Megatron-style online global router load-balancing loss for the new DDP MoE stack, including math, process groups, runtime overhead, reset lifecycle, and tests. |
 | [DDP model topology and residual slots](moe/ddp_model_topology_and_slots_design.md) | Active design | Designing how OLMoE/Qwen fused transformer MoE models and Nemotron-like Mamba/attention/MoE hybrid models can share the MultiGroupDDP MoE stack without changing the global PP/checkpoint block unit. |
+| [GDN vs FusedAttentionV2 performance problem](moe/gdn_vs_fused_attention_performance.md) | Current assessment / benchmark result | Investigating why the s004-like GDN hybrid MoE is much slower than the full-attention counterpart on Blackwell, with standalone mixer timing, nsys profiles, and interpretation of FLA vs FA4 kernels. |
 | [MoE V2 context parallelism](moe/context_parallel.md) | Current reference | Understanding CP mesh folding, DP x CP dense sync, shared EP workers, PP input sharding, support status, tests, and the testrun CP wrapper. |
 | [MoE V2 supported-mode snapshot](moe/supported_modes.md) | Snapshot | Quickly identifying whether a BF16/FP8, `sync_1d`/`no_sync_1d`/`rowwise_nvshmem`/`rowwise_wave`, TBO/no-TBO, PP/no-PP, OLMo/Torch symmetric-memory combination is current, experimental, legacy, controlled, or fails closed. |
 
@@ -71,6 +72,7 @@ Folder: `fp8/`
 | [MXFP8 linear attention projections](fp8/mxfp8_linear_attention_projections.md) | Current reference / active tuning | Understanding `MXFP8Linear`, optimizer-owned FP8 weight stores, fused attention projection caches, and full MXFP8 backward math. |
 | [Rowwise EP FP8 no-TBO assessment](fp8/rowwise_ep/ep_no_tbo_assessment.md) | Current assessment | Deciding whether the current rowwise FP8 EP path is ready for controlled runs. |
 | [Rowwise EP FP8 fused autograd](fp8/rowwise_ep/fused_autograd.md) | Current reference / tuning TODOs | Understanding the fused rowwise FP8 dispatch-experts-combine autograd node and remaining backward hot spots. |
+| [Rowwise FP8 paired q/scales communication](fp8/rowwise_ep/paired_q_scales_comm.md) | Active design / benchmark note | Designing and benchmarking paired or packed q/scales rowwise NVSHMEM dispatch/combine operations to reduce route traversal and per-route RMA overhead. |
 | [Rowwise FP8 unwritten capacity rows](fp8/rowwise_ep/unwritten_capacity_rows.md) | Fix note / decision record | Understanding why unwritten rowwise FP8 capacity rows are allowed only when expert offsets exclude them, and why hot-path zeroing is diagnostic-only. |
 | [MXFP8 Wgrad kernel problem](fp8/kernels/wgrad_kernel_problem.md) | Historical design note | Reviewing why exact natural-layout MXFP8 Wgrad is not the current path. |
 | [Two-chunk MXFP8 quantization](fp8/kernels/two_chunk_mxfp8_quantization.md) | Decision record / tuning TODOs | Understanding why rowwise FP8 recompute-mode up/gate save-Q uses two half-width quantization kernels instead of one full-width kernel. |
@@ -105,6 +107,7 @@ Folder: `expert_parallel/`
 | [NCCL vs NVSHMEM for expert parallel](expert_parallel/backends/nccl_vs_nvshmem.md) | Decision record | Choosing or revisiting the EP communication backend. |
 | [OLMo rowwise EP vs DeepEP](expert_parallel/backends/olmo_rowwise_ep_vs_deepep.md) | Comparison note | Comparing OLMo's rowwise no-sync EP runtime with DeepEP V2/V1 as a possible future communication backend. |
 | [DeepEP, DeepGEMM Mega MoE, and OLMo rowwise EP](expert_parallel/backends/deepep_deepgemm_mega_moe_vs_olmo_rowwise.md) | Current assessment / future design | Understanding DeepEP V1/V2, DeepGEMM Mega MoE wave scheduling, rank-dedup traffic, and why the OLMo-owned BF16 MegaMoE path stayed experimental. |
+| [DeepEP wave overlap stretch and fine-grained control](expert_parallel/backends/deepep_wave_overlap_stretch_and_fine_grained_control.md) | Current investigation / design note | Investigating why DeepEP source-token-major waves stretch CUTLASS grouped GEMMs, what CUTLASS and DeepEP source imply about stream-level overlap, and which fine-grained scheduling controls are worth testing next. |
 | [GEMM value distribution timing pitfall](expert_parallel/backends/gemm_value_distribution_timing.md) | Reference / benchmark pitfall | Debugging backend comparisons where grouped GEMM or dense GEMM timing changes because expert weights are empty, zero, constant, random-sign, or continuous random values. |
 | [DeepEP V2 same-routing GEMM slowdown investigation](expert_parallel/backends/archive/deepep_v2_same_routing_expert_gemm_slowdown_report.md) | Archived | Reviewing the original, now-contaminated DeepEP GEMM slowdown suspicion; replaced by the GEMM value distribution timing pitfall note. |
 | [OLMo HybridEP-style wave EP design](expert_parallel/backends/olmo_hybridep_wave_ep_design.md) | Historical design checkpoint | Historical record for the removed OLMo-owned BF16 MegaMoE megakernel experiment. Current wave work lives in `rowwise_wave` and the standalone DeepEP V2 wave benchmark path. |
@@ -112,7 +115,7 @@ Folder: `expert_parallel/`
 | [Rowwise dispatch/combine GET/PUT kernel stack](expert_parallel/nvshmem/rowwise_dispatch_combine_get_put.md) | Current reference | Building the right mental model across logical dispatch/combine, Python autograd names, C++/CUDA wrappers, and NVSHMEM GET/PUT primitives. |
 | [Rowwise NVSHMEM collective launch preflight](expert_parallel/nvshmem/rowwise_collective_launch_preflight.md) | Fix note | Debugging `NVSHMEMX_ERROR_INVALID_VALUE` / "One or more PEs cannot launch" after the NVSHMEM 3.7 upgrade, or deciding safe `rowwise_nblocks` values. |
 | [Rowwise NVSHMEM compile + recompute metadata mismatch](expert_parallel/nvshmem/rowwise_compile_recompute_metadata_mismatch.md) | Fix note / validation record | Debugging `torch.compile` + non-reentrant recompute failures in rowwise NVSHMEM, especially checkpoint metadata mismatch, route-map `argsort`, or detached metric side effects. |
-| [Symmetric buffer lifetime leases](expert_parallel/nvshmem/symmetric_buffer_lifetime_leases.md) | Current reference | Understanding how EP no-sync rowwise symmetric buffers avoid PP lifetime bugs, stale dispatch payloads, dynamic symmetric-memory allocation, and setup-dependent lease vs scratch behavior under recompute. |
+| [Symmetric buffer lifetime leases](expert_parallel/nvshmem/symmetric_buffer_lifetime_leases.md) | Current reference / fix note | Understanding how EP no-sync rowwise symmetric buffers avoid PP lifetime bugs, stale dispatch payloads, dynamic symmetric-memory allocation, setup-dependent lease vs scratch behavior under recompute, or the FP8 combine-gather cache-miss lease leak. |
 | [TBO comm stream ordering](expert_parallel/nvshmem/tbo_comm_stream_ordering.md) | Fix note | Debugging rowwise EP two-batch-overlap ordering or NVSHMEM stream selection. |
 | [NVSHMEM bootstrap world and teams](expert_parallel/nvshmem/bootstrap_world_and_teams.md) | Reference | Debugging NVSHMEM initialization, teams, process-group assumptions, or allocation-sequence padding. |
 | [IBGDA PUT source memory requirement](expert_parallel/nvshmem/ibgda_put_source_memory_requirement.md) | Reference / repro | Debugging cross-node NVSHMEM IBGDA hangs or source-memory visibility. |

@@ -74,6 +74,8 @@ When the runtime chooses the lease path, current lifetime leases cover:
 - FP8 `dispatch_out_scales`
 - optional BF16 `combine_out`
 - optional BF16 `combine_gather`
+- optional FP8 `combine_gather_q`
+- optional FP8 `combine_gather_scales`
 
 `dispatch_in`, split metadata, offsets, `combine_in`, and other scratch tensors
 remain ordinary cached/shared symmetric buffers unless a future bug proves they
@@ -254,6 +256,106 @@ own shared pool. For fully recomputed local PP parts, the train module now
 passes the same `_NoSyncSymmSharedPool` through `apply_ep()` so local stages on
 one rank reuse one scratch set, provided they have the same EP process group and
 `shared_slots` value.
+
+## FP8 Combine-Gather Cache-Miss Lease Leak
+
+Date: 2026-07-03
+
+Observed symptom:
+
+```text
+two-node rowwise_nvshmem EP
+USE_FP8=False works
+USE_FP8=True reaches dry-run microbatch 2 slowly or appears hung
+```
+
+This happened while running:
+
+```text
+src/scripts/train/OLMoE3-dev-260614-u002.py
+```
+
+The immediate NVSHMEM requirement was already known: inter-node IBGDA PUT/GET
+needs the relevant local endpoint to be symmetric. For rowwise FP8 this means
+the forward/backward dispatch and combine staging q/scale tensors must use
+symmetric storage when the operation crosses nodes.
+
+After adding symmetric FP8 `dispatch_in` and `combine_gather` staging, the
+remaining bug was not another missing endpoint. It was ownership loss in the
+lease path.
+
+The rowwise FP8 forward first asks for a cached/static FP8 buffer wrapper:
+
+```python
+fp8_buffers = get_cached_ep_no_sync_rowwise_fp8_buffers(...)
+
+if fp8_buffers is None:
+    fp8_buffers = get_ep_no_sync_rowwise_fp8_buffers(...)
+```
+
+That `if fp8_buffers is None` branch is the cache-miss path. The bug was that
+the cache-miss/static setup could acquire a `combine_gather` lifetime lease, and
+then the runtime lifetime path immediately acquired another `combine_gather`
+lease and replaced the handle in `fp8_buffers`.
+
+The bad lifetime sequence was:
+
+```text
+cache-miss/static setup:
+    acquire combine_gather_rowwise_fp8 slot 0
+
+runtime autograd lifetime path:
+    acquire combine_gather_rowwise_fp8 slot 1
+    replace fp8_buffers.combine_gather_lease with slot 1
+
+backward:
+    release slot 1
+
+slot 0 is leaked because its handle was overwritten
+```
+
+With lease debug enabled, the signature was `combine_gather_rowwise_fp8`
+`in_use` and `high_water` growing across dry-run microbatches even though the
+runtime lease for each microbatch appeared to release correctly. This forced
+fresh symmetric allocations/rendezvous in the forward path and made the later
+dry-run microbatches look like a communication hang.
+
+The fix is to keep static/cache-miss buffer setup out of lifetime ownership:
+
+```python
+lease_combine_gather=False
+need_combine_gather=not fp8_lease_combine_gather
+```
+
+Then the runtime path acquires exactly one `combine_gather_rowwise_fp8` lease,
+saves it through autograd, and releases it in backward. The passing debug
+signature is slot 0 repeatedly acquired and released back to `in_use=0`, with
+`high_water=1` for ordinary non-PP dry run.
+
+This incident is a design warning: a buffer getter that sometimes returns
+static scratch and sometimes acquires owned lifetime leases can silently drop
+ownership when the returned wrapper is later replaced. Future refactoring should
+make the lifetime classes explicit, for example:
+
+```text
+rowwise_pool.get_static_fp8_buffers(...)
+rowwise_pool.acquire_fp8_lifetime_buffers(...)
+```
+
+Instead of one flag-heavy getter that can mix scratch and owned leases. A more
+typed symmetric buffer pool or allocation API should make these states explicit:
+
+- static scratch: reusable within the current rowwise phase
+- autograd lifetime lease: acquired in forward, stored on ctx, released in
+  backward
+- PP/1F1B scheduled lease high-water: prewarmed from schedule shape but still
+  owned/released by autograd
+- shared-pool slot: storage reuse with aliasing rules, not a lifetime owner
+
+The goal is not a large allocator rewrite for its own sake. The goal is to make
+illegal ownership states hard to express: static setup should not be able to
+acquire an autograd lifetime lease, and replacing a tensor wrapper should not
+be able to orphan the handle that releases symmetric memory.
 
 ## Sizing vs Lifetime
 
