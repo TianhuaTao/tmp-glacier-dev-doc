@@ -100,9 +100,9 @@ attn.forward
 attn.backward
 ```
 
-## Why GDN Is Expensive Here
+## What Runs In The GDN Path
 
-With this shape and `expand_v=2.0`, GDN has a very wide value path:
+For the tested shape, the GDN value path dimensions are:
 
 ```text
 head_v_dim = head_dim * expand_v = 128 * 2 = 256
@@ -131,8 +131,10 @@ elementwise attention gate
 output projection
 ```
 
-So the gap is not only the recurrent kernel. GDN has more projection work, more
-non-GEMM kernels, and more memory/reduction-heavy work.
+So this benchmark is a full mixer comparison, not a recurrent-kernel-only
+comparison. It includes GDN projections, causal convolutions, recurrent kernels,
+norm/gate work, and output projection, compared against the fused attention
+module's packed projections, FA4 SDPA, attention gate, and output projection.
 
 ## Blackwell / FLA Assessment
 
@@ -161,25 +163,21 @@ causal_conv1d_bwd_kernel
 ```
 
 This makes it plausible that FLA is not Blackwell-optimized in the same way FA4
-is. However, the slowdown should not be attributed only to Blackwell support.
-The current GDN config is structurally expensive at this shape, especially with
-`expand_v=2.0`.
+is. However, the current result should be treated as an observed implementation
+and kernel-stack gap, not as proof that any one architecture knob explains the
+slowdown.
 
 ## Interpretation
 
 For the current 8k-context s004-like shape, GDN is not a cheap replacement for
-full attention on B300. The current implementation/config is unlikely to be a
-fair throughput competitor to FA4 full attention unless one of these changes:
+full attention on B300. The current implementation/kernel stack is unlikely to
+be a fair throughput competitor to FA4 full attention unless one of these
+changes:
 
 - much longer contexts make quadratic attention cost dominate,
 - FLA/GDN kernels get substantially better Blackwell specialization,
-- the GDN architecture is made narrower, for example smaller `expand_v` or fewer
-  value heads,
+- profiling identifies a fixable implementation bottleneck in the GDN path,
 - the model uses fewer GDN layers and more full-attention layers.
-
-`expand_v=1.0` helps, but earlier standalone tests showed it was only a
-mitigation, not enough to make GDN competitive with fused attention at this
-shape.
 
 ## Repro Commands
 
