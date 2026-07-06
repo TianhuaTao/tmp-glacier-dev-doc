@@ -1,6 +1,6 @@
 # Dev Notes Topic Map
 
-Last updated: 2026-07-03
+Last updated: 2026-07-06
 
 This map is the catalog for `/workspace/dev_notes`. If you are debugging MoE V2
 for the first time, start with `START_HERE.md`, then use this map as the index.
@@ -70,6 +70,7 @@ Folder: `fp8/`
 | --- | --- | --- |
 | [FP8-only MoE expert params plan](fp8/moe_expert_params_fp8_only_plan.md) | Active design | Reducing resident expert-weight copies and moving expert model storage toward FP8 caches. |
 | [MXFP8 linear attention projections](fp8/mxfp8_linear_attention_projections.md) | Current reference / active tuning | Understanding `MXFP8Linear`, optimizer-owned FP8 weight stores, fused attention projection caches, and full MXFP8 backward math. |
+| [MXFP8 scale rounding modes](fp8/mxfp8_scale_rounding.md) | Current reference / active design | Defaulting to TE/Megatron-style `rceil`, preserving env-controlled `floor`, and gating optional TE Q/DQ backends. |
 | [Rowwise EP FP8 no-TBO assessment](fp8/rowwise_ep/ep_no_tbo_assessment.md) | Current assessment | Deciding whether the current rowwise FP8 EP path is ready for controlled runs. |
 | [Rowwise EP FP8 fused autograd](fp8/rowwise_ep/fused_autograd.md) | Current reference / tuning TODOs | Understanding the fused rowwise FP8 dispatch-experts-combine autograd node and remaining backward hot spots. |
 | [Rowwise FP8 paired q/scales communication](fp8/rowwise_ep/paired_q_scales_comm.md) | Active design / benchmark note | Designing and benchmarking paired or packed q/scales rowwise NVSHMEM dispatch/combine operations to reduce route traversal and per-route RMA overhead. |

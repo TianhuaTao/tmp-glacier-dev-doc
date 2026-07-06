@@ -95,6 +95,7 @@ Model topology beyond OLMoE/Qwen fused transformer MoE blocks:
 
 Rowwise FP8:
 
+- `dev_notes/fp8/mxfp8_scale_rounding.md`
 - `dev_notes/fp8/mxfp8_linear_attention_projections.md`
 - `dev_notes/fp8/rowwise_ep/ep_no_tbo_assessment.md`
 - `dev_notes/fp8/rowwise_ep/fused_autograd.md`
