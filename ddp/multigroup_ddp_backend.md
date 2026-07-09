@@ -249,7 +249,8 @@ for all non-final microbatch backwards.
 `finalize_grad_reduce()` completes the step:
 
 1. verify bucket views are still bound
-2. mark missing MoE grads as ready and explicitly zero their bucket views
+2. mark parameters whose final synced backward did not run as ready, without
+   zeroing their bucket views
 3. launch any remaining bucket all-reduces in order
 4. wait for all async handles
 5. copy communication buffers back to storage if needed
@@ -257,7 +258,10 @@ for all non-final microbatch backwards.
 7. sync FP8 logical weight-store grads from anchor parameters
 
 The missing-grad handling matters for MoE because imbalanced routing can leave
-some expert parameters unused on a microbatch.
+some expert parameters unused on a microbatch. If a parameter only received a
+gradient during an earlier `no_sync()` accumulation micro-batch, its bucket view
+already contains the correct local contribution and must be preserved through
+finalization.
 
 ## Expert Gradient Scaling
 
